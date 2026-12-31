@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#163c3e" />
+    <meta name="description" content="worleco – eine lebendige Wirtschafts-, Sozial- und Umweltsimulation mit politischen Systemen, Cutaway-Architekturmodell und Zoom-Details." />
+    <title>worleco · Kybernetische Simulation</title>
+  </head>
+  <body class="pre-game">
+    <div id="app">
+      <canvas id="world-canvas" tabindex="0" aria-label="Animierte dreidimensionale Modellwelt Ihres Landes. Ziehen zum Schwenken, Mausrad oder Pinch zum Zoomen."></canvas>
+      <div class="grain-overlay" aria-hidden="true"></div>
+      <div id="map-pins" class="map-pins"></div>
+      <svg id="flow-overlay" class="flow-overlay" aria-hidden="true"></svg>
+
+      <div id="network-view" class="network-view" hidden>
+        <div class="network-shell">
+          <header class="network-header">
+            <div class="network-title-block">
+              <span class="eyebrow light">SYSTEMLANDKARTE · 8 BEREICHE + HAUSHALT</span>
+              <h2>Das Wirkungsnetz</h2>
+              <p>Sichtbare Pfeile zeigen Wirkrichtungen. Strichlinien und wandernde Punkte machen Verzögerungen und dynamische Rückkopplungen sichtbar.</p>
+            </div>
+            <div class="network-header-actions">
+              <button class="btn paper" id="network-fit-btn" type="button">Übersicht</button>
+              <button class="btn accent" id="close-network-btn" type="button">Zurück zur Landkarte</button>
+            </div>
+          </header>
+          <div class="network-filter-row" id="network-filters">
+            <button class="chip-btn active" data-filter="all" type="button">Alle 18 Wirkwege</button>
+            <button class="chip-btn" data-filter="direct" type="button">Von direkten Hebeln aus</button>
+            <button class="chip-btn" data-filter="delays" type="button">Mit Zeitverzögerung</button>
+            <button class="chip-btn" data-filter="budget" type="button">Haushaltsbeiträge</button>
+            <div class="network-mini-legend"><span><i class="dot-good"></i>stärkend</span><span><i class="dot-bad"></i>belastend</span><span><i class="dash-sample"></i>verzögert</span></div>
+          </div>
+          <div class="network-workspace">
+            <div class="network-canvas-wrap">
+              <svg id="network-svg" viewBox="0 0 1000 650" preserveAspectRatio="xMidYMid meet" role="group" aria-label="Interaktives Wirkungsnetz"></svg>
+            </div>
+            <aside id="link-inspector" class="network-inspector"></aside>
+          </div>
+          <div class="network-delayed-bar">
+            <div class="delayed-title"><span class="eyebrow">ZEITGEDÄCHTNIS</span><strong>Angesagte Nachwirkungen</strong></div>
+            <div id="network-delayed" class="network-delayed-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <header class="topbar">
+        <div class="brand-lockup">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="17" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M11 24 20 10l9 14-9 6-9-6Z" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="20" cy="20" r="3.4" fill="#e6b355"/><circle cx="11" cy="24" r="2.3" fill="currentColor"/><circle cx="29" cy="24" r="2.3" fill="currentColor"/></svg>
+          </div>
+          <div>
+            <div class="brand-word">worleco</div>
+            <div class="brand-sub">Kybernetische Simulation</div>
+          </div>
+        </div>
+
+        <div class="round-tracker" aria-label="Spielrunde">
+          <div class="round-readout"><span>Runde</span><strong id="top-round">1</strong><small id="top-max-round">/ 12</small></div>
+          <div class="round-ticks" id="round-ticks"></div>
+          <span class="country-pill" id="top-country-pill">Kybernetien</span>
+        </div>
+
+        <div class="top-actions">
+          <button class="top-btn" id="open-countries-btn" type="button" title="Land oder Spielstand wechseln">
+            <span data-icon="globe"></span><span class="btn-label">Modell</span>
+          </button>
+          <button class="top-btn" id="toggle-network-btn" type="button" title="Wirkungsnetz öffnen (N)">
+            <span data-icon="network"></span><span class="btn-label">Wirkung</span>
+          </button>
+          <button class="top-btn" id="open-history-btn" type="button" title="Verlauf, Statistik und Spielstand">
+            <span data-icon="chart"></span><span class="btn-label">Verlauf</span>
+          </button>
+          <button class="top-btn advisor-top-btn" id="open-advisor-top-btn" type="button" title="KI-Systemberatung">
+            <span data-icon="sparkle"></span><span class="btn-label">KI-Berater</span>
+          </button>
+          <span class="top-divider"></span>
+          <button class="icon-btn dark" id="light-btn" type="button" title="Lichtstimmung wechseln" aria-label="Lichtstimmung wechseln"><span data-icon="sun"></span></button>
+          <button class="icon-btn dark" id="sound-btn" type="button" title="Ton ein oder aus" aria-label="Ton ein oder aus"><span data-icon="sound"></span></button>
+          <button class="icon-btn dark" id="help-btn" type="button" title="Anleitung und Hintergrund" aria-label="Anleitung öffnen"><span data-icon="help"></span></button>
+        </div>
+      </header>
+
+      <aside id="left-hud" class="left-hud" aria-label="Lageübersicht">
+        <section class="paper-card country-status-card">
+          <div class="card-topline">
+            <span class="eyebrow" id="country-kicker">KYBERNETIEN · INDUSTRIELAND</span>
+            <button class="micro-btn" id="collapse-left-btn" type="button" title="Lageübersicht einklappen" aria-label="Lageübersicht einklappen"><span data-icon="chevron"></span></button>
+          </div>
+          <div class="country-status-body">
+            <div class="health-gauge" id="health-gauge">
+              <svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="30" fill="none" stroke="#e3e9e4" stroke-width="7"/><circle id="health-ring" cx="38" cy="38" r="30" fill="none" stroke="#2f8f68" stroke-width="7" stroke-linecap="round" stroke-dasharray="188.5" stroke-dashoffset="120" transform="rotate(-90 38 38)"/></svg>
+              <div><b id="health-number">38</b><small>Index</small></div>
+            </div>
+            <div class="country-condition">
+              <span class="tone-badge tone-mid" id="overall-badge">Ausgangslage</span>
+              <p id="overall-comment">Hohe Produktion, dünnes Umweltpolster.</p>
+            </div>
+          </div>
+          <div class="stability-row">
+            <div class="stability-head"><span>Regierungsstabilität</span><b id="stability-label">Wackelig</b></div>
+            <div class="stability-track"><div id="stability-fill"></div><i class="stability-danger-mark" title="Ab hier droht ein Staatsstreich"></i></div>
+          </div>
+          <div id="crisis-banner" class="crisis-banner" hidden></div>
+        </section>
+
+        <section class="paper-card areas-card">
+          <div class="areas-head">
+            <h2>Acht Lebensbereiche</h2>
+            <div class="area-legend"><span><i class="legend-key direct"></i>Direkt</span><span><i class="legend-key indirect"></i>Indirekt</span></div>
+          </div>
+          <div id="areas-list" class="areas-list"></div>
+          <button class="text-link full-width" id="left-network-link" type="button">Alle Zusammenhänge im Wirkungsnetz <span data-icon="arrow"></span></button>
+        </section>
+      </aside>
+
+      <button class="restore-panel-btn left-restore" id="restore-left-btn" type="button" hidden>Lage & 8 Bereiche</button>
+
+      <aside id="policy-panel" class="policy-panel" aria-label="Haushalt und Regierungsentscheidungen">
+        <div class="policy-header">
+          <div>
+            <span class="eyebrow">REGIERUNGSHAUSHALT · JAHR <span id="policy-year">1</span></span>
+            <h2>Land steuern</h2>
+          </div>
+          <button class="icon-btn soft policy-collapse-btn" id="collapse-policy-btn" type="button" title="Haushaltspanel einklappen" aria-label="Haushaltspanel einklappen"><span data-icon="chevron"></span></button>
+        </div>
+
+        <div class="policy-scroll">
+          <section class="ap-box">
+            <div class="ap-main-row">
+              <div class="ap-number-wrap"><strong id="ap-current">12</strong><div><b>Aktionspunkte</b><span>im Haushalt verfügbar</span></div></div>
+              <div class="ap-spent-pill"><span id="ap-spent">0</span> geplant</div>
+            </div>
+            <div class="ap-tokens" id="ap-tokens" aria-hidden="true"></div>
+            <div class="ap-foot-row">
+              <span id="ap-unspent-note">12 Punkte unverplant</span>
+              <button class="text-link" id="reset-alloc-btn" type="button">Entwurf zurücksetzen</button>
+            </div>
+          </section>
+
+          <section id="system-mechanics" class="system-mechanics" hidden></section>
+
+          <div class="section-mini-head">
+            <span>Direkte Handlungsfelder</span>
+            <span class="muted-tag">1 Punkt je Schritt</span>
+          </div>
+
+          <div id="lever-list" class="lever-list"></div>
+
+          <section class="forecast-card" id="forecast-card">
+            <button class="forecast-head" id="toggle-budget-detail" type="button" aria-expanded="false">
+              <span><span class="eyebrow">HAUSHALT FOLGERUNDE</span><b>Nächstes Budget</b></span>
+              <span class="forecast-ap"><strong id="forecast-ap">12</strong><small>AP</small></span>
+            </button>
+            <div class="forecast-note" id="forecast-note"></div>
+            <div class="budget-breakdown" id="budget-breakdown" hidden></div>
+          </section>
+
+          <section class="delayed-box" id="delayed-box"></section>
+        </div>
+
+        <div class="policy-footer">
+          <button class="btn secondary advisor-btn" id="advisor-btn" type="button"><span data-icon="sparkle"></span>KI-Vorschlag</button>
+          <button class="btn primary simulate-btn" id="simulate-btn" type="button">Haushalt verabschieden <span data-icon="arrow"></span></button>
+        </div>
+        <div class="policy-subnote" id="policy-subnote">Verrechnet Rückkopplungen, Nachwirkungen und Haushalt.</div>
+      </aside>
+
+      <button class="mobile-policy-peek" id="mobile-policy-peek" type="button" hidden>
+        <span><b>Haushalt</b> · <span id="peek-ap">12</span> AP</span><span>Steuern <span data-icon="chevron"></span></span>
+      </button>
+
+      <div class="map-toolbar" role="toolbar" aria-label="Kamerasteuerung">
+        <button type="button" id="zoom-in-btn" title="Hineinzoomen (+)" aria-label="Hineinzoomen"><span data-icon="plus"></span></button>
+        <div class="zoom-readout" id="zoom-readout">100%</div>
+        <button type="button" id="zoom-out-btn" title="Herauszoomen (−)" aria-label="Herauszoomen"><span data-icon="minus"></span></button>
+        <span class="toolbar-sep"></span>
+        <button type="button" id="home-camera-btn" title="Ganzes Land zeigen (0)" aria-label="Ganzes Land zeigen"><span data-icon="compass"></span></button>
+        <button type="button" id="airport-detail-btn" title="Direkt zur lebenden Terminalhalle zoomen" aria-label="Zur Terminalhalle zoomen"><span data-icon="target"></span></button>
+        <button type="button" id="cutaway-btn" title="Dachmodus: Auto beim Zoom öffnen / Alle Innenräume offen / Dächer geschlossen" aria-label="Dach- und Cutaway-Modus wechseln"><span data-icon="layers"></span></button>
+        <div class="cutaway-mode-label" id="cutaway-mode-label">Auto</div>
+        <button type="button" id="labels-btn" class="active" title="Beschriftung ein/aus" aria-label="Beschriftung ein/aus"><span data-icon="eye"></span></button>
+        <button type="button" id="pause-world-btn" title="Weltenanimation pausieren" aria-label="Weltenanimation pausieren"><span data-icon="pause"></span></button>
+      </div>
+
+      <div class="map-hint glass-pill" id="map-hint">
+        <span>Ziehen: Kamera</span><i></i><span>Zoom: Dächer öffnen</span><i></i><span>Klick: Gebäude-Innenraum</span>
+      </div>
+
+      <section class="building-card paper-card" id="building-card" hidden aria-live="polite"></section>
+
+      <section class="minimap-card paper-card" id="minimap-card" aria-label="Übersichtskarte">
+        <canvas id="minimap" width="190" height="130"></canvas>
+        <div class="minimap-foot"><span>Lagekarte</span><span id="minimap-coords">Gesamtansicht</span></div>
+      </section>
+
+      <section class="news-ticker paper-card" id="news-ticker" aria-live="polite">
+        <div class="ticker-badge"><span data-icon="radio"></span><span>LAGE</span></div>
+        <div class="ticker-copy">
+          <b id="ticker-title">Das Land wartet auf Ihre erste Haushaltsentscheidung.</b>
+          <span id="ticker-text">Vergeben Sie Aktionspunkte – oder klicken Sie direkt in ein Quartier der Modellwelt.</span>
+        </div>
+        <button class="btn tiny secondary" id="last-trace-btn" type="button" disabled>Wirkungen</button>
+      </section>
+
+      <div class="simulation-banner" id="simulation-banner" hidden>
+        <div class="sim-spinner"></div>
+        <div class="sim-banner-copy"><b id="sim-banner-title">Wirkungen durchlaufen das System …</b><span id="sim-banner-text"></span></div>
+        <button class="btn tiny paper" id="skip-sim-btn" type="button">Direkt zum Ergebnis</button>
+      </div>
+
+      <div class="onboarding-tip" id="onboarding-tip" hidden>
+        <span class="tip-step">1</span>
+        <p><b>Verteilen Sie Aktionspunkte</b> rechts oder per Klick auf ein Quartier. Zoomen Sie mit Mausrad, Pinch oder den Tasten an der Kamera-Leiste.</p>
+        <button class="micro-btn" id="close-tip-btn" type="button" aria-label="Hinweis schließen"><span data-icon="close"></span></button>
+      </div>
+
+      <div id="modal-root" class="modal-root"></div>
+      <div id="toast-root" class="toast-root" aria-live="polite"></div>
+      <input type="file" id="import-input" accept="application/json,.json" hidden />
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
