@@ -95,6 +95,25 @@ jobs:
           git commit -m "chore(release): v${RELEASE_VERSION} [skip ci]"
           git tag -a "v${RELEASE_VERSION}" -m "worleco v${RELEASE_VERSION}"
 
+      - name: Deploy worleco leaderboard API Worker and wait for health
+        shell: bash
+        env:
+          CI: "true"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx -y wrangler@4.177.0 deploy --config wrangler.api.jsonc
+          for _ in $(seq 1 24); do
+            if curl -sSf -m 10 https://worldeco-api.danieljordan.de/api/health | grep -q '"ok":true'; then
+              echo "Leaderboard API is live at https://worldeco-api.danieljordan.de"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Leaderboard API health check failed" >&2
+          exit 1
+
       - name: Deploy to Cloudflare Pages
         shell: bash
         env:

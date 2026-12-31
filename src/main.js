@@ -1,6 +1,7 @@
 import './styles.css';
 import appMeta from '../package.json';
 import { installAuthUi } from './authUi.js';
+import { installLeaderboardUi } from './leaderboardUi.js';
 import {
   VARIABLES, LINKS, DIRECT_VARS, COUNTRIES, EVENTS,
   createInitialState, adjustAllocation, clearAllocations, simulateRound,
@@ -38,6 +39,7 @@ let visibleSeries = new Set([0, 1, 2, 3, 4, 5, 6, 7]);
 let lastSimResult = null;
 let buildingCardTarget = null;
 let authUi = null;
+let leaderboardUi = null;
 let hallDetailStep = 0;
 
 class SoundEngine {
@@ -594,6 +596,7 @@ function openIntro(fromGame = false) {
         <label class="check-label"><input type="checkbox" id="opt-coup" ${options.coupRisk ? 'checked' : ''}/> Staatsstreich-Gefahr</label>
         <label class="check-label"><input type="checkbox" id="opt-tutorial" ${options.tutorial ? 'checked' : ''}/> Spielhinweise</label>
       </div>
+      <button type="button" class="btn ghost tiny" id="intro-leaderboard-btn">${icon('trophy', 15)} Bestenliste</button>
       <button type="button" class="btn ghost tiny" id="intro-help-btn">${icon('help', 15)} Regeln & Bedienung</button>
       <p class="intro-footnote">Politische Systemmodelle sind bewusste, spielerisch zugespitzte Archetypen. Basisprinzip: <a href="https://www.frederic-vester.de/deu/ecopolicy/" target="_blank" rel="noopener">ecopolicy</a> von Frederic Vester.</p>
     </div>`, {
@@ -628,6 +631,7 @@ function openIntro(fromGame = false) {
         if (raw) resumeSavedGame(raw);
       });
       modal.querySelector('#intro-help-btn').addEventListener('click', () => openHelpModal(() => openIntro(fromGame)));
+      modal.querySelector('#intro-leaderboard-btn').addEventListener('click', () => leaderboardUi?.openLeaderboard({ fromIntro: true }));
     }
   });
 }
@@ -1049,6 +1053,7 @@ async function simulateCurrentRound() {
   world.flashImpact(result.trace, result.after);
   renderAll();
   saveGame();
+  leaderboardUi?.autoSubmit();
 
   const lqDelta = game.lastDeltas[4];
   const reportTitle = game.status === 'running' ? `Jahresbilanz: Lebensqualität ${lqDelta > 0 ? 'stieg' : lqDelta < 0 ? 'sank' : 'blieb stabil'}.` : `Runde ${game.completedRounds}: ${game.status === 'running' ? 'Bilanz' : 'Systemgrenze erreicht'}`;
@@ -1219,6 +1224,7 @@ function bindControls() {
   $('#network-fit-btn').addEventListener('click', () => { networkView.selectedLink = null; networkView.selectedNode = null; networkView.filter = 'all'; networkView.render(game); });
   $('#left-network-link').addEventListener('click', () => setNetworkOpen(true));
   $('#open-history-btn').addEventListener('click', () => openHistoryModal());
+  $('#leaderboard-btn').addEventListener('click', () => leaderboardUi?.openLeaderboard({ fromIntro: false }));
   $('#open-advisor-top-btn').addEventListener('click', openAdvisorModal);
   $('#advisor-btn').addEventListener('click', openAdvisorModal);
   $('#simulate-btn').addEventListener('click', simulateCurrentRound);
@@ -1357,6 +1363,14 @@ authUi = installAuthUi({
     else { closeModal(false); renderAll(); }
   }
 });
+leaderboardUi = installLeaderboardUi({
+  openModal, closeModal, toast,
+  getGame: () => game,
+  getAuth: () => authUi?.auth || null,
+  isStarted: () => started,
+  openSystemIntro: () => openIntro(false),
+  openAuthGate: (opts) => authUi?.openAuthGate(opts)
+});
 authUi.start();
 
 const worlecoApi = {
@@ -1367,6 +1381,7 @@ const worlecoApi = {
   get auth() { return authUi?.auth || null; },
   openAuthGate: (opts) => authUi?.openAuthGate(opts),
   openAccountModal: () => authUi?.openAccountModal(),
+  openLeaderboard: (opts) => leaderboardUi?.openLeaderboard(opts),
   world,
   startNewGame,
   resumeSavedGame,
