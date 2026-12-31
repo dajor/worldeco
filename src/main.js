@@ -1,5 +1,6 @@
 import './styles.css';
 import appMeta from '../package.json';
+import { installAuthUi } from './authUi.js';
 import {
   VARIABLES, LINKS, DIRECT_VARS, COUNTRIES, EVENTS,
   createInitialState, adjustAllocation, clearAllocations, simulateRound,
@@ -36,6 +37,7 @@ let policyCollapsed = false;
 let visibleSeries = new Set([0, 1, 2, 3, 4, 5, 6, 7]);
 let lastSimResult = null;
 let buildingCardTarget = null;
+let authUi = null;
 let hallDetailStep = 0;
 
 class SoundEngine {
@@ -94,9 +96,15 @@ function validSave(obj) {
     obj.values.every(n => typeof n === 'number' && Number.isFinite(n)) && typeof obj.ap === 'number' && typeof obj.round === 'number';
 }
 
+function saveStorageKey() {
+  const scope = authUi?.auth?.storageScope?.() || 'local';
+  return scope === 'local' ? SAVE_KEY : `${SAVE_KEY}.${scope}`;
+}
+
 function readSavedGame() {
   try {
-    const raw = localStorage.getItem(SAVE_KEY) || localStorage.getItem(LEGACY_SAVE_KEY);
+    const key = saveStorageKey();
+    const raw = localStorage.getItem(key) || (key === SAVE_KEY ? localStorage.getItem(LEGACY_SAVE_KEY) : null);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     return validSave(parsed) ? parsed : null;
@@ -105,7 +113,7 @@ function readSavedGame() {
 
 function saveGame() {
   if (!started) return;
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify(game)); } catch { /* storage optional */ }
+  try { localStorage.setItem(saveStorageKey(), JSON.stringify(game)); } catch { /* storage optional */ }
 }
 
 function normalizeLoadedGame(raw) {
@@ -627,6 +635,8 @@ function openIntro(fromGame = false) {
 function startNewGame(countryId, options = game.options) {
   const opts = { ...options, systemId: options.systemId || game.systemId || 'klassik' };
   game = createInitialState(countryId, opts);
+  const authState = authUi?.auth?.snapshot?.();
+  if (authState?.authenticated && authState.user) game.playerName = authState.user.displayName || authState.user.username;
   started = true;
   simulating = false;
   leftCollapsed = false; policyCollapsed = false;
@@ -899,7 +909,7 @@ function openHelpModal(returnCallback = null) {
   openModal(`${closeButton()}<div class="modal-body">
     <div class="modal-header"><span class="eyebrow">ANLEITUNG & SYSTEMPRINZIP</span><h2>Denken in Rückkopplungen</h2>
     <p class="modal-lead">Ziel ist nicht, einen einzelnen Balken maximal groß zu machen. Sie suchen einen stabilen, lebenswerten Zustand, in dem sich die acht Bereiche über zwölf Haushaltsjahre gegenseitig tragen.</p></div>
-    <div class="subpanel" style="margin-top:13px"><h4>Spielbare Machtformen im Überblick</h4><p class="body-copy"><b>USA:</b> Sehr hohes Budget und Kreditlinie bis +36 AP – Schulden kosten jährlich Zinsen und verschärfen Polarisierung. <b>China:</b> Ein-Parteien-Planung mit Planerträgen (3 Einsatz = 4 Wirkung), Fünfjahresplänen und sofortigem Haupteffekt, dafür schwächerer Selbstreinigung. <b>Europa:</b> Sozialstaat und Umweltnormen schützen das Gleichgewicht, aber rund 55 % jedes Beschlusses wirken erst im Folgejahr – Schnellverfahren kosten extra AP. Alles kombinierbar mit drei Start-Landschaften und auch im klassischen Originalmodus spielbar.</p></div>
+    <div class="subpanel" style="margin-top:13px"><h4>Spielbare Machtformen im Überblick</h4><p class="body-copy"><b>USA:</b> Sehr hohes Budget und Kreditlinie bis +36 AP – Schulden kosten jährlich Zinsen und verschärfen Polarisierung. <b>China:</b> Ein-Parteien-Planung mit Planerträgen (3 Einsatz = 4 Wirkung), Fünfjahresplänen und sofortigem Haupteffekt, dafür schwächerer Selbstreinigung. <b>Europa:</b> Sozialstaat und Umweltnormen schützen das Gleichgewicht, aber rund 55 % jedes Beschlusses wirken erst im Folgejahr – Schnellverfahren kosten extra AP. Alles kombinierbar mit drei Start-Landschaften und auch im klassischen Originalmodus spielbar.</p><p class="body-copy" style="margin-top:7px"><b>Konto:</b> worleco nutzt die Live-Auth von World Race. Benutzername und Passwort sind gemeinsam, Registrierungen gelten sofort in beiden Spielen. Passkeys sind technisch an die jeweilige Domain gebunden.</p></div>
     <div class="help-grid">
       <div class="help-card"><h4>Detail-Modell und Cutaway</h4><p>Ein Klick auf ein Gebäude öffnet seinen Schnitt und zeigt eine kleine Infokarte. Beim Hineinzoomen senken sich Fassaden und lösen sich die Dächer auf. Die Schichten-Taste rechts schaltet <b>Auto / Offen / Dach</b> um; die Ziel-Taste darüber fliegt direkt zur großen Terminalhalle.</p></div>
       <div class="help-card"><h4>1. Vier direkte Hebel</h4><p>Nur <b>Sanierung, Produktion, Lebensqualität und Aufklärung</b> steuern Sie direkt mit Aktionspunkten. Jeder Schritt kostet einen Punkt. Produktion darf auch abgebaut werden – der Umbau kostet ebenfalls AP.</p></div>
@@ -1170,6 +1180,7 @@ function openCertificateModal() {
   openModal(`<div class="certificate"><div class="certificate-inner">
     <span class="eyebrow">URKUNDE DER REGIERUNGSBILANZ · ${game.systemId && game.systemId !== 'klassik' ? `${getPoliticalSystem(game.systemId).name}-MODELL · ` : ''}${COUNTRIES[game.countryId].name.toUpperCase()}</span>
     <h2>${balance.rank}</h2>
+    ${game.playerName ? `<div style="margin-top:10px;font-size:13px;color:var(--petrol)"><b>Regierungsurkunde für ${String(game.playerName).replace(/[&<>"']/g, '')}</b></div>` : ''}
     <div class="certificate-rank">${game.completedRounds} Haushaltsjahre im Amt · ${ideal ? 'Kybernetischer Zielzustand' : 'Amtszeit bilanziert'}</div>
     <div class="certificate-score-row"><div class="certificate-score">${balance.score}<small>/100</small></div><div style="text-align:left;font-size:11.5px;color:var(--ink-soft)"><b style="color:var(--ink);display:block">${game.totalScore} Regierungs-Bilanzpunkte</b>Paradieszustand: ${ideal ? 'erreicht' : game.paradiseAcknowledged ? 'früher erreicht, weitergespielt' : game.paradiseStreak > 0 ? `${game.paradiseStreak} Runde` : 'nicht gehalten'}<br>Offene Spätfolgen: ${game.delayedEffects.length}</div></div>
     <div style="max-width:270px;margin:0 auto">${radarChartSvg(game.values, 250)}</div>
@@ -1329,13 +1340,33 @@ hydrateIcons();
 buildStaticHud();
 bindControls();
 renderAll();
-openIntro(false);
+authUi = installAuthUi({
+  openModal, closeModal, toast,
+  onStateChange: (state) => {
+    if (state.authenticated && state.user) game.playerName = state.user.displayName || state.user.username;
+    else if (game) delete game.playerName;
+  },
+  onAfterAuth: (proceed, state) => {
+    if (!proceed && started) {
+      closeModal(false);
+      renderAll();
+      if (state.authenticated) toast(`Willkommen, ${state.user.displayName || state.user.username} – Konto mit World Race geteilt`, 'good');
+      return;
+    }
+    if (!started) openIntro(false);
+    else { closeModal(false); renderAll(); }
+  }
+});
+authUi.start();
 
 const worlecoApi = {
   name: 'worleco',
   version: appMeta.version,
   get game() { return game; },
   get started() { return started; },
+  get auth() { return authUi?.auth || null; },
+  openAuthGate: (opts) => authUi?.openAuthGate(opts),
+  openAccountModal: () => authUi?.openAccountModal(),
   world,
   startNewGame,
   resumeSavedGame,
