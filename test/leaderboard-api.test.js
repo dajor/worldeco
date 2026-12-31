@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_LB_API, resolveLeaderboardBase, postLeaderboardScore } from '../src/leaderboardApi.js';
 
+test('Produktions-Basis ist die sofort verfügbare Workers-API mit gültigem Zertifikat', () => {
+  assert.equal(DEFAULT_LB_API, 'https://worleco-api.c9n-community.workers.dev');
+});
+
 test('Leaderboard API-Override ist nur auf Loopback und nur für lokale HTTP-Ziele erlaubt', () => {
   assert.equal(resolveLeaderboardBase({ hostname: 'worldeco.danieljordan.de', search: '?lbApi=http://localhost:8796' }), DEFAULT_LB_API);
   assert.equal(resolveLeaderboardBase({ hostname: 'localhost', search: '?lbApi=http://localhost:8796' }), 'http://localhost:8796');

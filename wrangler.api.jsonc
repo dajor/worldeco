@@ -8,11 +8,5 @@
       "binding": "WORLECO_KV",
       "id": "363fb9eeea76473284dea0d8ca6722c7"
     }
-  ],
-  "routes": [
-    {
-      "pattern": "worldeco-api.danieljordan.de",
-      "custom_domain": true
-    }
   ]
 }

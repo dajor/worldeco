@@ -1,7 +1,7 @@
 import { isLoopbackHost } from './auth.js';
 import { LEADERBOARD_BOARDS } from './leaderboardScore.js';
 
-export const DEFAULT_LB_API = 'https://worldeco-api.danieljordan.de';
+export const DEFAULT_LB_API = 'https://worleco-api.c9n-community.workers.dev';
 
 export function resolveLeaderboardBase({ hostname = '', search = '', sessionStorage: sessionStore = null } = {}) {
   if (!isLoopbackHost(hostname)) return DEFAULT_LB_API;

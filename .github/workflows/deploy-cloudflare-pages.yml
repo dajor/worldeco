@@ -105,8 +105,8 @@ jobs:
           set -euo pipefail
           npx -y wrangler@4.177.0 deploy --config wrangler.api.jsonc
           for _ in $(seq 1 24); do
-            if curl -sSf -m 10 https://worldeco-api.danieljordan.de/api/health | grep -q '"ok":true'; then
-              echo "Leaderboard API is live at https://worldeco-api.danieljordan.de"
+            if curl -sSf -m 10 https://worleco-api.c9n-community.workers.dev/api/health | grep -q '"ok":true'; then
+              echo "Leaderboard API is live at https://worleco-api.c9n-community.workers.dev"
               exit 0
             fi
             sleep 5
