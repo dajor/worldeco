@@ -1,0 +1,76 @@
+name: Deploy worleco to Cloudflare Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-pages-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Test, build and deploy on local Mac
+    runs-on:
+      - self-hosted
+      - macOS
+      - local-mac
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Prepare local Node toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          NODE_BIN="$HOME/.nvm/versions/node/v22.22.2/bin"
+          if [ ! -x "$NODE_BIN/node" ]; then
+            NODE_BIN="$(dirname "$(command -v node)")"
+          fi
+          echo "$NODE_BIN" >> "$GITHUB_PATH"
+          export PATH="$NODE_BIN:$PATH"
+          node --version
+          npm --version
+
+      - name: Install dependencies
+        shell: bash
+        run: npm ci
+
+      - name: Run simulation tests
+        shell: bash
+        run: npm test
+
+      - name: Build production bundle
+        shell: bash
+        run: npm run build
+
+      - name: Deploy to Cloudflare Pages
+        shell: bash
+        env:
+          CI: "true"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx -y wrangler@4.177.0 pages deploy dist --project-name worleco --branch main --commit-dirty=true
+
+      - name: Verify live domain
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp_html="$(mktemp)"
+          trap 'rm -f "$tmp_html"' EXIT
+          for _ in $(seq 1 24); do
+            code="$(curl -sS -L -o "$tmp_html" -w '%{http_code}' https://worldeco.danieljordan.de/ || true)"
+            if [ "$code" = "200" ] && grep -q 'worleco' "$tmp_html"; then
+              echo "Live check passed: https://worldeco.danieljordan.de/ (HTTP 200)"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Live check failed for https://worldeco.danieljordan.de/" >&2
+          exit 1
