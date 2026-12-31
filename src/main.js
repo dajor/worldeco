@@ -1,4 +1,5 @@
 import './styles.css';
+import appMeta from '../package.json';
 import {
   VARIABLES, LINKS, DIRECT_VARS, COUNTRIES, EVENTS,
   createInitialState, adjustAllocation, clearAllocations, simulateRound,
@@ -569,7 +570,7 @@ function openIntro(fromGame = false) {
           <h1 class="intro-title">worleco <span>Welche Machtform regiert?</span></h1>
           <p class="intro-subtitle">Spielen Sie USA, China oder Europa mit ihren eigenen politischen Stärken, Nachteilen und Sonderaktionen. Jede Machtform hat echte Vorteile – und andere Mechanismen, mit denen sie scheitern kann.</p>
         </div>
-        <span class="intro-badge">12 Runden · 3 Systeme</span>
+        <span class="intro-badge">v${appMeta.version} · 3 Systeme</span>
       </div>
     </div>
     <div class="intro-countries">
@@ -1322,6 +1323,8 @@ function bindControls() {
   }, 180);
 }
 
+document.documentElement.dataset.version = appMeta.version;
+document.querySelectorAll('[data-app-version]').forEach(el => { el.textContent = `v${appMeta.version}`; });
 hydrateIcons();
 buildStaticHud();
 bindControls();
@@ -1329,7 +1332,8 @@ renderAll();
 openIntro(false);
 
 const worlecoApi = {
-  version: 'worleco',
+  name: 'worleco',
+  version: appMeta.version,
   get game() { return game; },
   get started() { return started; },
   world,
