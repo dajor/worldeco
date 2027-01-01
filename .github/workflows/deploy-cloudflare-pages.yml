@@ -35,11 +35,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Check out main and tags resiliently (HTTP/1.1)
-        timeout-minutes: 5
+      - name: Check out main incrementally (HTTP/1.1, retries)
+        timeout-minutes: 7
         shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ ! -d .git ]; then
@@ -51,20 +49,21 @@ jobs:
           git config --local --unset-all http.https://github.com/.extraheader || true
           git config --local --unset-all credential.helper || true
           export GIT_TERMINAL_PROMPT=0
+          TIMEOUT_BIN="$(command -v timeout || echo /opt/homebrew/bin/timeout)"
           ok=0
-          for attempt in 1 2 3 4 5 6; do
-            echo "Fetch attempt $attempt via HTTP/1.1"
-            if timeout 45 git -c credential.helper= -c http.version=HTTP/1.1 -c protocol.version=1 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=15 \
-              fetch --prune --no-recurse-submodules --depth=80 \
-              origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/v*:refs/tags/v*'; then
+          for attempt in $(seq 1 12); do
+            echo "Incremental fetch attempt $attempt"
+            if "$TIMEOUT_BIN" 22 git -c credential.helper= -c http.version=HTTP/1.1 -c protocol.version=1 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 \
+              fetch --no-tags --no-recurse-submodules \
+              origin '+refs/heads/main:refs/remotes/origin/main'; then
               ok=1
               break
             fi
-            echo "Fetch attempt $attempt failed – waiting 10s" >&2
-            sleep 10
+            echo "Fetch attempt $attempt failed – retrying in 5s" >&2
+            sleep 5
           done
           if [ "$ok" != "1" ]; then
-            echo "Could not fetch origin/main after 6 attempts" >&2
+            echo "Could not fetch origin/main after 12 attempts" >&2
             exit 1
           fi
           git checkout -B main origin/main
@@ -98,8 +97,10 @@ jobs:
           BUMP_KIND: ${{ inputs.bump || 'patch' }}
         run: |
           set -euo pipefail
-          TAGS="$(git tag --list 'v*' | tr '\n' ' ')"
-          BUMP_EXTRA_TAGS="$TAGS" node scripts/bump-version.mjs --bump "$BUMP_KIND"
+          TIMEOUT_BIN="$(command -v timeout || echo /opt/homebrew/bin/timeout)"
+          REMOTE_TAGS="$("$TIMEOUT_BIN" 20 git -c http.version=HTTP/1.1 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 ls-remote --tags https://github.com/dajor/worldeco.git 'refs/tags/v*' 2>/dev/null | awk '{print $2}' | tr '\n' ' ' || true)"
+          LOCAL_TAGS="$(git tag --list 'v*' | tr '\n' ' ')"
+          BUMP_EXTRA_TAGS="$REMOTE_TAGS $LOCAL_TAGS" node scripts/bump-version.mjs --bump "$BUMP_KIND"
 
       - name: Run simulation tests
         timeout-minutes: 5
