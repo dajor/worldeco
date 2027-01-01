@@ -84,6 +84,7 @@ export class NetworkView {
     this.onLocateVar = callbacks.onLocateVar || (() => {});
     this.selectedLink = null;
     this.selectedNode = null;
+    this.highlightedLinks = null;
     this.filter = 'all';
     this.svg = root.querySelector('#network-svg');
     this.inspector = root.querySelector('#link-inspector');
@@ -93,11 +94,13 @@ export class NetworkView {
       const btn = ev.target.closest('[data-filter]');
       if (!btn) return;
       this.filter = btn.dataset.filter;
+      this.highlightedLinks = null;
       this.render(this.state);
     });
     this.svg.addEventListener('click', ev => {
       const edge = ev.target.closest('[data-link]');
       if (edge) {
+        this.highlightedLinks = null;
         this.selectedLink = Number(edge.dataset.link);
         this.selectedNode = null;
         this.render(this.state);
@@ -105,6 +108,7 @@ export class NetworkView {
       }
       const node = ev.target.closest('[data-node]');
       if (node) {
+        this.highlightedLinks = null;
         this.selectedNode = Number(node.dataset.node);
         this.selectedLink = null;
         this.render(this.state);
@@ -159,12 +163,13 @@ export class NetworkView {
       const arrowClass = isBudget ? 'budget' : link.polarity === 'negative' ? 'neg' : link.polarity === 'mixed' || link.polarity === 'nonlinear' ? 'mix' : 'pos';
       const stroke = isBudget ? '#3c78b4' : link.polarity === 'negative' ? '#d65a45' : link.polarity === 'mixed' || link.polarity === 'nonlinear' ? '#c98c2c' : '#2f8f68';
       const impact = Math.abs(traceByLink.get(link.nr) || 0);
+      const highlighted = this.highlightedLinks ? this.highlightedLinks.has(link.nr) : null;
       const selected = this.selectedLink === link.nr;
       const nodeConnected = this.selectedNode === null || link.from === this.selectedNode || link.to === this.selectedNode;
       const matched = this.matches(link);
-      const opacity = selected ? 1 : (!matched || !nodeConnected ? 0.14 : 0.88);
+      const opacity = highlighted !== null ? (highlighted ? 1 : 0.1) : selected ? 1 : (!matched || !nodeConnected ? 0.14 : 0.88);
       const delayed = !link.delay.startsWith('sofort');
-      const width = selected ? 5 : clamp(1.8 + impact * 0.18, 1.8, 5);
+      const width = highlighted ? 4.6 : selected ? 5 : clamp(1.8 + impact * 0.18, 1.8, 5);
       return `<g data-link="${link.nr}" class="net-edge" style="opacity:${opacity};cursor:pointer" role="button" tabindex="0" aria-label="${link.label}">
         <path d="${d}" fill="none" stroke="transparent" stroke-width="18"/>
         <path id="edge-${link.nr}" d="${d}" fill="none" stroke="${stroke}" stroke-width="${width}" ${delayed ? 'stroke-dasharray="8 5"' : ''} marker-end="url(#arrow-${arrowClass})" ${selected ? 'class="selected-stroke"' : ''}/>
@@ -199,6 +204,23 @@ export class NetworkView {
   }
 
   renderInspector(values) {
+    if (this.highlightedLinks && this.highlightedLinks.size) {
+      const links = LINKS.filter(l => this.highlightedLinks.has(l.nr));
+      this.inspector.innerHTML = `<div class="eyebrow">Hervorgehobene Wirkketten</div><h3>Verbindungen dieser Veränderung</h3>
+        <p class="body-copy">Diese ${links.length} Wirkwege waren an der zuletzt analysierten Veränderung beteiligt.</p>
+        <div class="link-chip-list all-links">${links.map(l => `<button class="link-chip" data-hl-link="${l.nr}"><span>${String(l.nr).padStart(2, '0')} · ${VARIABLES[l.from].short} → ${l.to === 8 ? 'AP' : VARIABLES[l.to].short}</span><b>${l.delay.startsWith('sofort') ? '' : '◷'}</b></button>`).join('')}</div>
+        <div class="stacked-actions"><button class="btn secondary full" id="clear-hl-links" type="button">Hervorhebung lösen</button></div>`;
+      this.inspector.querySelectorAll('[data-hl-link]').forEach(btn => btn.addEventListener('click', () => {
+        this.selectedLink = Number(btn.dataset.hlLink);
+        this.selectedNode = null;
+        this.render(this.state);
+      }));
+      this.inspector.querySelector('#clear-hl-links')?.addEventListener('click', () => {
+        this.highlightedLinks = null;
+        this.render(this.state);
+      });
+      return;
+    }
     if (this.selectedLink) {
       const link = LINKS.find(l => l.nr === this.selectedLink);
       const fromName = VARIABLES[link.from].name;

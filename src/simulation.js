@@ -1101,27 +1101,38 @@ export function getForecast(state, allocations) {
   return first;
 }
 
+export function compactForecastState(state) {
+  const copy = { ...state };
+  copy.history = [];
+  copy.systemLog = [];
+  copy.eventLog = [];
+  copy.lastTrace = [];
+  copy.consensusQueue = (state.consensusQueue || []).map(item => ({ ...item }));
+  copy.delayedEffects = (state.delayedEffects || []).map(item => ({ ...item }));
+  copy.modifiers = (state.modifiers || []).map(item => ({ ...item }));
+  copy.cooldowns = { ...(state.cooldowns || {}) };
+  copy.values = [...state.values];
+  copy.options = { ...(state.options || {}), dynamicEvents: false };
+  return copy;
+}
+
 export function getThreeYearForecast(state, allocations) {
-  const snapshots = [{ label: 'Heute', values: [...state.values], ap: state.ap, status: state.status }];
-  let simState = structuredClone({ ...state, options: { ...state.options, dynamicEvents: false } });
+  const snapshots = [{ label: 'Heute', values: [...state.values], ap: state.ap, debt: state.debt || 0, status: state.status }];
+  let simState = structuredClone(compactForecastState(state));
   let plan = { ...allocations };
   for (let year = 1; year <= 3; year++) {
     if (simState.status !== 'running') {
-      snapshots.push({ label: `+${year} Jahr${year > 1 ? 'e' : ''}`, values: [...simState.values], ap: simState.ap, status: simState.status });
+      snapshots.push({ label: `+${year} Jahr${year > 1 ? 'e' : ''}`, values: [...simState.values], ap: simState.ap, debt: simState.debt || 0, status: simState.status });
       continue;
     }
-    const spent = spentAP(plan);
-    if (spent > simState.ap) {
-      const ratio = simState.ap / Math.max(1, spent);
-      plan = Object.fromEntries(DIRECT_VARS.map(k => [k, Math.trunc((plan[k] || 0) * ratio)]));
-    }
+    plan = scalePlanToBudget(simState, plan, simState.ap);
     simState = simulateRound({ ...simState, pendingEvent: null, options: { ...simState.options, dynamicEvents: false } }, plan).state;
-    snapshots.push({ label: `+${year} Jahr${year > 1 ? 'e' : ''}`, values: [...simState.values], ap: simState.ap, status: simState.status });
+    snapshots.push({ label: `+${year} Jahr${year > 1 ? 'e' : ''}`, values: [...simState.values], ap: simState.ap, debt: simState.debt || 0, status: simState.status });
   }
   return snapshots;
 }
 
-function longTermScore(state, values, ap, status = 'running') {
+function longTermScore(state, values, ap, status = 'running', debt = state.debt || 0) {
   if (status === 'coup' || status === 'collapse') return -900;
   const weights = [1.0, 1.05, 1.45, 1.0, 1.55, 1.15, 1.05, 1.45];
   const qualitySum = values.reduce((sum, v, i) => sum + qualityOf(i, v) * weights[i], 0) / weights.reduce((a, b) => a + b, 0);
@@ -1131,36 +1142,118 @@ function longTermScore(state, values, ap, status = 'running') {
   if (values[2] >= 21) penalty += (values[2] - 21) * 0.09;
   if (values[5] >= 23) penalty += (values[5] - 23) * 0.06;
   const overshoot = Math.max(0, values[0] - 25) * 0.6 + Math.max(0, values[3] - 27) * 0.8 + Math.max(0, values[4] - 28) * 0.5;
-  return qualitySum * 100 + Math.min(ap, 20) * 0.65 - penalty * 10 - overshoot;
+  const debtPenalty = debt * 0.42 + Math.max(0, debt - 18) * 1.6;
+  return qualitySum * 100 + Math.min(ap, 20) * 0.65 - penalty * 10 - overshoot - debtPenalty;
 }
 
-function scalePlanToBudget(state, plan, budget = state.ap) {
-  const bounded = {};
-  let total = 0;
-  for (const key of DIRECT_VARS) {
+export function scalePlanToBudget(state, plan, budget = state.ap) {
+  const capBudget = Math.max(0, Math.floor(budget));
+  const items = DIRECT_VARS.map(key => {
     const maxPos = VARIABLES[key].max - state.values[key];
     const minNeg = -(state.values[key] - VARIABLES[key].min);
     const minAllowed = key === 1 ? minNeg : 0;
     const value = Math.round(clamp(Number(plan[key] || 0), minAllowed, maxPos));
-    bounded[key] = value;
-    total += Math.abs(value);
+    return { key, sign: value < 0 ? -1 : 1, abs: Math.abs(value), maxAbs: Math.abs(value), remainder: 0, base: 0 };
+  });
+  const totalAbs = items.reduce((s, it) => s + it.abs, 0);
+  if (totalAbs <= capBudget) return Object.fromEntries(items.map(it => [it.key, it.sign * it.abs]));
+
+  const ratio = capBudget / Math.max(1, totalAbs);
+  let assigned = 0;
+  for (const it of items) {
+    const quota = it.abs * ratio;
+    it.base = Math.floor(quota);
+    it.remainder = quota - it.base;
+    assigned += it.base;
   }
-  while (total > budget) {
-    const key = DIRECT_VARS.reduce((best, k) => Math.abs(bounded[k]) > Math.abs(bounded[best]) ? k : best, DIRECT_VARS[0]);
-    if (Math.abs(bounded[key]) === 0) break;
-    bounded[key] += bounded[key] > 0 ? -1 : 1;
-    total -= 1;
+  const order = [...items].sort((a, b) => (b.remainder - a.remainder) || (b.abs - a.abs) || (a.key - b.key));
+  let remaining = capBudget - assigned;
+  let guard = 0;
+  while (remaining > 0 && guard++ < 64) {
+    let progressed = false;
+    for (const it of order) {
+      if (remaining <= 0) break;
+      if (it.base < it.maxAbs) { it.base += 1; remaining -= 1; progressed = true; }
+    }
+    if (!progressed) break;
   }
-  return bounded;
+  return Object.fromEntries(items.map(it => [it.key, it.sign * it.base]));
+}
+
+function systemSpecialCandidates(state) {
+  const clean = clearAllocations(state);
+  const candidates = [];
+  const add = (name, plan, special) => {
+    const actionCost = special ? (SPECIAL_ACTIONS.find(a => a.id === special.actionId)?.cost || 0) + (special.payload?.fastTrack ? (SPECIAL_ACTIONS.find(a => a.id === special.actionId)?.fastTrackCost || 0) : 0) : 0;
+    const repay = special?.repay || 0;
+    const afterCostBudget = Math.max(0, clean.ap - actionCost - repay);
+    const boundedPlan = scalePlanToBudget(clean, plan, afterCostBudget);
+    candidates.push({ name, plan: boundedPlan, special: special ? { ...special, cost: actionCost } : null });
+  };
+
+  if (state.systemId === 'usa') {
+    add('Konjunkturpaket + grüne Begleitung', { 0: 3, 1: 0, 4: 2, 3: 2 }, { actionId: 'usStimulus', payload: {}, label: 'Konjunkturpaket' });
+    add('Konjunkturpaket + Bildungsoffensive', { 0: 2, 1: 0, 4: 1, 3: 3 }, { actionId: 'usStimulus', payload: {}, label: 'Konjunkturpaket' });
+    add('Deregulierung mit Umweltabpufferung', { 0: 4, 1: 1, 4: 2, 3: 3 }, { actionId: 'usDereg', payload: {}, label: 'Deregulierung' });
+    add('Deregulierung + sozialer Ausgleich', { 0: 3, 1: 2, 4: 3, 3: 1 }, { actionId: 'usDereg', payload: {}, label: 'Deregulierung' });
+    if ((state.debt || 0) >= 10) {
+      add('Schuldenbremse und Konsolidierung', { 0: 2, 1: 0, 4: 2, 3: 2 }, { actionId: 'usStimulus', payload: {}, label: 'Schuldenabbau + Konjunktur', repay: Math.min(10, state.debt) });
+    }
+  } else if (state.systemId === 'china') {
+    const focusPlans = {
+      industry: { 0: 3, 1: 0, 4: 2, 3: 2 },
+      green: { 0: 0, 1: 0, 4: 3, 3: 2 },
+      tech: { 0: 2, 1: 0, 4: 3, 3: 0 },
+      welfare: { 0: 3, 1: 0, 4: 1, 3: 2 }
+    };
+    for (const focus of Object.values(CHINA_PLAN_FOCUSES)) {
+      add(`Fünfjahresplan: ${focus.name}`, focusPlans[focus.id], { actionId: 'cnPlan', payload: { focus: focus.id }, label: `Plan ${focus.name}` });
+    }
+    for (const key of DIRECT_VARS) {
+      const thresholds = { 0: 14, 1: 12, 3: 14, 4: 14 };
+      if (state.values[key] < thresholds[key]) {
+        const plan = { 0: 1, 1: 0, 4: 1, 3: 1 };
+        plan[key] = 2;
+        add(`Sofortbau: ${VARIABLES[key].name}`, plan, { actionId: 'cnMega', payload: { lever: key }, label: `Sofortbau ${VARIABLES[key].name}` });
+      }
+    }
+  } else if (state.systemId === 'eu') {
+    add('Grün-sozialer Pakt im Konsens', { 0: 1, 1: 0, 4: 1, 3: 2 }, { actionId: 'euPact', payload: { fastTrack: false }, label: 'Grün-sozialer Pakt' });
+    add('Grün-sozialer Pakt per Schnellverfahren', { 0: 1, 1: -1, 4: 1, 3: 2 }, { actionId: 'euPact', payload: { fastTrack: true }, label: 'Pakt-Schnellverfahren' });
+    add('Forschungsoffensive im Konsens', { 0: 2, 1: 0, 4: 2, 3: 0 }, { actionId: 'euResearch', payload: { fastTrack: false }, label: 'Forschungsoffensive' });
+    add('Klima-Forschung per Schnellverfahren', { 0: 2, 1: -1, 4: 1, 3: 1 }, { actionId: 'euResearch', payload: { fastTrack: true }, label: 'Forschung-Schnellverfahren' });
+  }
+  return candidates;
+}
+
+export function applyAdvisorRecommendation(state, recommendation) {
+  let next = clearAllocations(state);
+  const special = recommendation?.special;
+  if (special) {
+    if (special.repay) next = repayDebt(next, special.repay);
+    next = applySpecialAction(next, special.actionId, special.payload || {});
+  }
+  const plan = recommendation?.allocation || {};
+  for (const key of DIRECT_VARS) {
+    const target = plan[key] || 0;
+    let guard = 0;
+    while (next.allocations[key] !== target && guard++ < 64) {
+      const diff = target - next.allocations[key];
+      const stepped = adjustAllocation(next, key, Math.sign(diff));
+      if (stepped === next) break;
+      next = stepped;
+    }
+  }
+  return next;
 }
 
 export function getAdvisorAnalysis(state, currentDraft = state.allocations) {
   const strategies = [
-    { name: 'Behutsamer Ausgleich', plan: { 0: 2, 1: 0, 4: 2, 3: 2 } },
-    { name: 'Ökologische Modernisierung', plan: { 0: 4, 1: -1, 4: 1, 3: 2 } },
-    { name: 'Bildung und Gesellschaft', plan: { 0: 1, 1: 0, 4: 2, 3: 4 } },
-    { name: 'Wirtschaftlicher Impuls', plan: { 0: 1, 1: 4, 4: 1, 3: 0 } },
-    { name: 'Krisenabsicherung', plan: { 0: 2, 1: 0, 4: 4, 3: 2 } }
+    { name: 'Behutsamer Ausgleich', plan: { 0: 2, 1: 0, 4: 2, 3: 2 }, special: null },
+    { name: 'Ökologische Modernisierung', plan: { 0: 4, 1: -1, 4: 1, 3: 2 }, special: null },
+    { name: 'Bildung und Gesellschaft', plan: { 0: 1, 1: 0, 4: 2, 3: 4 }, special: null },
+    { name: 'Wirtschaftlicher Impuls', plan: { 0: 1, 1: 4, 4: 1, 3: 0 }, special: null },
+    { name: 'Krisenabsicherung', plan: { 0: 2, 1: 0, 4: 4, 3: 2 }, special: null }
   ];
   for (let i = 0; i < 90; i++) {
     const raw = {};
@@ -1168,14 +1261,26 @@ export function getAdvisorAnalysis(state, currentDraft = state.allocations) {
       const spread = key === 1 ? 5 : 6;
       raw[key] = Math.round((Math.sin((i + 1) * (key + 2) * 12.9898 + state.round * 3.7) * 0.5 + 0.5) * spread * 2 - spread);
     }
-    strategies.push({ name: `Variante ${i + 1}`, plan: raw });
+    strategies.push({ name: `Variante ${i + 1}`, plan: raw, special: null });
   }
+  strategies.push(...systemSpecialCandidates(state));
 
   let best = null;
   for (const strategy of strategies) {
-    const plan = scalePlanToBudget(state, strategy.plan);
-    const forecast = getThreeYearForecast(state, plan);
-    const score = forecast.slice(1).reduce((sum, snap, i) => sum + longTermScore(state, snap.values, snap.ap, snap.status) * (i === 2 ? 1.5 : 1), 0) - spentAP(plan) * 1.8;
+    let base = clearAllocations(state);
+    if (strategy.special?.repay) {
+      const repaid = repayDebt(base, strategy.special.repay);
+      if (repaid === base) continue;
+      base = repaid;
+    }
+    if (strategy.special) {
+      const acted = applySpecialAction(base, strategy.special.actionId, strategy.special.payload || {});
+      if (acted === base) continue;
+      base = acted;
+    }
+    const plan = scalePlanToBudget(base, strategy.plan, base.ap);
+    const forecast = getThreeYearForecast(base, plan);
+    const score = forecast.slice(1).reduce((sum, snap, i) => sum + longTermScore(base, snap.values, snap.ap, snap.status, snap.debt) * (i === 2 ? 1.5 : 1), 0) - spentAP(plan) * 1.8 - (strategy.special ? 2.5 : 0);
     if (!best || score > best.score) best = { ...strategy, plan, forecast, score };
   }
 
@@ -1191,20 +1296,26 @@ export function getAdvisorAnalysis(state, currentDraft = state.allocations) {
   if (now[7] <= 4) tips.push(`Politisches Vertrauen (${now[7]}) ist niedrig. Stabile Lebensqualität über mehrere Runden ist der zuverlässigste Ausweg aus der Protestspirale.`);
   if (now[3] < 10) tips.push('Aufklärung unter 10: erste Investitionen wirken kulturell anfangs sogar abweisend, ab Niveau 10 kippt die Wirkung in positive Selbstverstärkung.');
   if (now[5] >= 23) tips.push('Hohe Vermehrungsrate treibt die Bevölkerung weiter an. Aufklärung wirkt hier verzögert, sollte aber rechtzeitig starten.');
+  if (best.special) tips.push(`Der Plan nutzt eure System-Macht (${best.special.label})${best.special.repay ? ' inklusive Schuldentilgung' : ''} – beim Übernehmen wird sie sofort beschlossen und der Rest im Haushaltsentwurf verplant.`);
   if (tips.length < 2) tips.push('Das System ist noch im mittleren Bereich. Achten Sie auf das Verhältnis von Produktion (Versorgung und Budget) zu Umweltbelastung und Lebensqualität.');
   tips.push(`Prognose ohne neuen Einsatz: Umweltbelastung ${now[2]} → ${base3[2]}, Lebensqualität ${now[4]} → ${base3[4]} in drei Jahren.`);
 
   const parts = [];
+  if (best.special) parts.push(`${best.special.label} (${best.special.cost + (best.special.repay || 0)} AP)`);
   for (const key of DIRECT_VARS) {
     const val = best.plan[key];
     if (val !== 0) parts.push(`${VARIABLES[key].name} ${val > 0 ? '+' : ''}${val}`);
   }
 
+  const totalCandidates = strategies.length;
   return {
     title: best.name,
     allocation: best.plan,
+    special: best.special || null,
+    forecast: best.forecast,
+    baselineForecast,
     summary: parts.length ? parts.join(' · ') : 'Dieses Jahr ohne Umschichtung das System arbeiten lassen',
-    rationale: `Der Vorschlag wurde zusammen mit über 90 Alternativen über rund 300 simulierte Haushaltsübergänge mit Rückkopplungen und Verzögerungen getestet. Nach drei Jahren ohne Zufallsereignisse erwarten ihn Lebensqualität ${after3[4]} (Trend ohne Eingriff: ${base3[4]}), Umweltbelastung ${after3[2]} (Trend: ${base3[2]}) und Politik ${after3[7]} (Trend: ${base3[7]}).`,
+    rationale: `Der Vorschlag wurde zusammen mit ${totalCandidates - 1} Alternativen inklusive ${state.systemId === 'klassik' ? 'Budget- und Kettenstrategien' : 'System-Sonderaktionen'} über rund ${totalCandidates * 3} simulierte Haushaltsübergänge mit Rückkopplungen und Verzögerungen getestet. Nach drei Jahren ohne Zufallsereignisse erwarten ihn Lebensqualität ${after3[4]} (Trend ohne Eingriff: ${base3[4]}), Umweltbelastung ${after3[2]} (Trend: ${base3[2]}) und Politik ${after3[7]} (Trend: ${base3[7]}).`,
     currentDelta3: currentForecast[3].values.map((v, i) => v - now[i]),
     tips: tips.slice(0, 3)
   };
