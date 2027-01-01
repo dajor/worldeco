@@ -22,9 +22,10 @@ export function resolveLeaderboardBase({ hostname = '', search = '', sessionStor
   return DEFAULT_LB_API;
 }
 
-export async function fetchLeaderboard(board = 'all', { base = DEFAULT_LB_API, fetchImpl = globalThis.fetch.bind(globalThis) } = {}) {
+export async function fetchLeaderboard(board = 'all', { base = DEFAULT_LB_API, fetchImpl = globalThis.fetch.bind(globalThis), date } = {}) {
   const cleanBoard = LEADERBOARD_BOARDS.includes(board) ? board : 'all';
-  const res = await fetchImpl(`${base}/api/leaderboard?board=${encodeURIComponent(cleanBoard)}`, { headers: { Accept: 'application/json' } });
+  const dateParam = cleanBoard === 'daily' && typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) ? `&date=${encodeURIComponent(date)}` : '';
+  const res = await fetchImpl(`${base}/api/leaderboard?board=${encodeURIComponent(cleanBoard)}${dateParam}`, { headers: { Accept: 'application/json' } });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Bestenliste konnte nicht geladen werden (HTTP ${res.status}).`);
   return data;
@@ -40,7 +41,8 @@ export async function postLeaderboardScore(game, token, { base = DEFAULT_LB_API,
       status: game.status,
       systemId: game.systemId || 'klassik',
       countryId: game.countryId || 'kybernetien',
-      runId: typeof game.runId === 'string' ? game.runId : undefined
+      runId: typeof game.runId === 'string' ? game.runId : undefined,
+      dailyKey: game.challenge?.mode === 'daily' && typeof game.challenge.key === 'string' ? game.challenge.key : undefined
     })
   });
   const data = await res.json().catch(() => ({}));

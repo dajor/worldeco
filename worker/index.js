@@ -97,9 +97,20 @@ function compareEntries(a, b) {
   return String(a.name).localeCompare(String(b.name), 'de');
 }
 
-async function readBoard(kv, board, cached = true) {
+async function readBoard(kv, board, cached = true, keySuffix = board) {
   const opts = cached ? { type: 'json', cacheTtl: 30 } : { type: 'json' };
-  return (await kv.get(`lb:v1:${board}`, opts)) || { entries: [], updatedAt: 0 };
+  return (await kv.get(`lb:v1:${keySuffix}`, opts)) || { entries: [], updatedAt: 0 };
+}
+
+function todayUtcKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function isValidDailyKey(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const t = Date.parse(`${value}T00:00:00Z`);
+  if (!Number.isFinite(t)) return false;
+  return Math.abs(t - Date.parse(`${todayUtcKey()}T00:00:00Z`)) <= 2 * DAY_SECONDS * 1000;
 }
 
 function withoutRanks(entries) {
@@ -157,15 +168,17 @@ async function recordSubmission(env, user, sub) {
 
   const now = Date.now();
   const cleanName = cleanText(user.displayName || user.username, 24, 'Spieler');
-  const uniqueTargets = Array.from(new Set(['all', sub.systemId]));
+  const dailyTarget = sub.dailyKey && isValidDailyKey(sub.dailyKey) ? sub.dailyKey : null;
+  const uniqueTargets = Array.from(new Set(dailyTarget ? ['all', sub.systemId, 'daily'] : ['all', sub.systemId]));
   const results = [];
   const writes = [];
 
   for (const board of uniqueTargets) {
-    const current = await readBoard(kv, board, false);
+    const suffix = board === 'daily' ? `daily:${dailyTarget}` : board;
+    const current = await readBoard(kv, board, false, suffix);
     const prevTopEntries = Array.isArray(current.entries) ? current.entries.map(e => ({ ...e })) : [];
     const inTopIdx = prevTopEntries.findIndex(e => e.userId === user.id);
-    const bestKey = `lb:best:v1:${board}:${user.id}`;
+    const bestKey = `lb:best:v1:${suffix}:${user.id}`;
     let baseBest = (await kv.get(bestKey, { type: 'json' })) || null;
     if (!baseBest && inTopIdx >= 0) baseBest = prevTopEntries[inTopIdx];
 
@@ -210,10 +223,10 @@ async function recordSubmission(env, user, sub) {
     const capped = sortedAll.slice(0, 100).map((e, i) => ({ ...e, rank: i + 1 }));
 
     if (JSON.stringify(withoutRanks(capped)) !== JSON.stringify(withoutRanks(prevTopEntries))) {
-      writes.push(kv.put(`lb:v1:${board}`, JSON.stringify({ entries: capped, updatedAt: now })));
+      writes.push(kv.put(`lb:v1:${suffix}`, JSON.stringify({ entries: capped, updatedAt: now })));
     }
 
-    const countKey = `lb:count:v1:${board}`;
+    const countKey = `lb:count:v1:${suffix}`;
     let uniquePlayers = Number(await kv.get(countKey)) || 0;
     if (isNewPlayer) {
       uniquePlayers = Math.max(uniquePlayers, prevTopEntries.length) + 1;
@@ -222,7 +235,7 @@ async function recordSubmission(env, user, sub) {
       uniquePlayers = Math.max(uniquePlayers, prevTopEntries.length);
     }
 
-    results.push({ board, improved, entry: publicEntryView({ ...bestEntry, rank }), rank, newPlayer: isNewPlayer, uniquePlayers });
+    results.push({ board, label: board === 'daily' ? `Daily ${dailyTarget}` : BOARD_LABELS[board], improved, entry: publicEntryView({ ...bestEntry, rank }), rank, newPlayer: isNewPlayer, uniquePlayers });
   }
 
   if (runCheck.runKey) {
@@ -241,7 +254,7 @@ async function recordSubmission(env, user, sub) {
     rank: allResult.rank,
     newPlayer: allResult.newPlayer,
     uniquePlayers: allResult.uniquePlayers,
-    boards: results.map(r => ({ board: r.board, label: BOARD_LABELS[r.board], improved: r.improved, rank: r.rank, newPlayer: r.newPlayer, uniquePlayers: r.uniquePlayers, entry: r.entry }))
+    boards: results.map(r => ({ board: r.board, label: r.label, improved: r.improved, rank: r.rank, newPlayer: r.newPlayer, uniquePlayers: r.uniquePlayers, entry: r.entry }))
   };
 }
 
@@ -263,11 +276,13 @@ export default {
     if (request.method === 'GET' && path === '/api/leaderboard') {
       const board = LEADERBOARD_BOARDS.includes(url.searchParams.get('board')) ? url.searchParams.get('board') : 'all';
       const kv = env.WORLECO_KV;
-      const data = await readBoard(kv, board, true);
-      const countRaw = await kv.get(`lb:count:v1:${board}`, { cacheTtl: 30 });
+      const dailyDate = board === 'daily' ? (isValidDailyKey(url.searchParams.get('date')) ? url.searchParams.get('date') : todayUtcKey()) : null;
+      const suffix = dailyDate ? `daily:${dailyDate}` : board;
+      const data = await readBoard(kv, board, true, suffix);
+      const countRaw = await kv.get(`lb:count:v1:${suffix}`, { cacheTtl: 30 });
       const entries = (Array.isArray(data.entries) ? data.entries : []).slice(0, 100).map((e, i) => publicEntryView({ ...e, rank: i + 1 }));
       const uniquePlayers = Number(countRaw) || entries.length;
-      return jsonResponse(request, { board, label: BOARD_LABELS[board], entries, totalEntries: entries.length, uniquePlayers, updatedAt: data.updatedAt || 0 });
+      return jsonResponse(request, { board, label: dailyDate ? `Daily ${dailyDate}` : BOARD_LABELS[board], ...(dailyDate ? { dailyKey: dailyDate } : {}), entries, totalEntries: entries.length, uniquePlayers, updatedAt: data.updatedAt || 0 });
     }
 
     if (request.method === 'POST' && path === '/api/leaderboard') {

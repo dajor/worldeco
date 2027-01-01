@@ -1,6 +1,17 @@
 import { icon } from './icons.js';
 import { LEADERBOARD_BOARDS, BOARD_LABELS } from './leaderboardScore.js';
 import { DEFAULT_LB_API, resolveLeaderboardBase, fetchLeaderboard, postLeaderboardScore } from './leaderboardApi.js';
+import { filterFriendsBoard, dailyKeyForDate } from './dailyDuel.js';
+
+const FRIENDS_KEY = 'worleco.friends.v1';
+
+export function readSavedFriends() {
+  try { const arr = JSON.parse(globalThis.localStorage?.getItem(FRIENDS_KEY) || '[]'); return Array.isArray(arr) ? arr.filter(x => typeof x === 'string').slice(0, 30) : []; } catch { return []; }
+}
+
+function writeSavedFriends(list) {
+  try { globalThis.localStorage?.setItem(FRIENDS_KEY, JSON.stringify(list.slice(0, 30))); } catch { /* ignore */ }
+}
 
 const SYSTEM_BADGES = {
   usa: { label: 'USA', color: '#2f5f91' },
@@ -71,13 +82,30 @@ export function installLeaderboardUi({ openModal, closeModal, toast, getGame, ge
   }
 
   async function loadBoard(board, force = false) {
+    if (board === 'friends') {
+      activeBoard = 'friends';
+      const seq = ++requestSeq;
+      loading.add('all');
+      errors.delete('friends');
+      renderShellState();
+      try {
+        if (!cache.has('all') || force) cache.set('all', await fetchLeaderboard('all', { base: lbBase }));
+      } catch (e) {
+        errors.set('friends', e.message || 'Bestenliste nicht erreichbar.');
+      } finally {
+        loading.delete('all');
+        if (seq === requestSeq || cache.has('all')) renderShellState();
+      }
+      return;
+    }
     activeBoard = LEADERBOARD_BOARDS.includes(board) ? board : 'all';
     const seq = ++requestSeq;
     if (!cache.has(activeBoard) || force) loading.add(activeBoard);
     errors.delete(activeBoard);
     renderShellState();
     try {
-      const data = await fetchLeaderboard(activeBoard, { base: lbBase });
+      const opts = activeBoard === 'daily' ? { base: lbBase, date: dailyKeyForDate() } : { base: lbBase };
+      const data = await fetchLeaderboard(activeBoard, opts);
       cache.set(activeBoard, data);
     } catch (e) {
       errors.set(activeBoard, e.message || 'Bestenliste nicht erreichbar.');
@@ -85,6 +113,12 @@ export function installLeaderboardUi({ openModal, closeModal, toast, getGame, ge
       loading.delete(activeBoard);
       if (seq === requestSeq || cache.has(activeBoard)) renderShellState();
     }
+  }
+
+  function getViewData() {
+    if (activeBoard !== 'friends') return cache.get(activeBoard);
+    const me = currentAuthUser();
+    return filterFriendsBoard(cache.get('all'), readSavedFriends(), me?.id || null);
   }
 
   function mergeSubmitResult(res) {
@@ -96,7 +130,7 @@ export function installLeaderboardUi({ openModal, closeModal, toast, getGame, ge
   function renderBoardBody() {
     const body = document.querySelector('#lb-body');
     if (!body) return;
-    const data = cache.get(activeBoard);
+    const data = getViewData();
     const error = errors.get(activeBoard);
     const isLoading = loading.has(activeBoard);
     const me = currentAuthUser();
@@ -146,11 +180,36 @@ export function installLeaderboardUi({ openModal, closeModal, toast, getGame, ge
       ${podiumHtml}
       ${rows ? `<div class="lb-table-wrap"><table class="lb-table"><thead><tr><th>#</th><th>Regent:in</th><th>Modus</th><th>Punkte</th><th>Runden</th><th>Ergebnis</th><th class="lb-bars-head">Zustand im Bestwert</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="lb-empty-state">
         ${icon('trophy', 34)}
-        <h3>Noch kein Eintrag in „${esc(BOARD_LABELS[activeBoard])}“</h3>
+        <h3>Noch kein Eintrag in „${activeBoard === 'friends' ? 'deiner Freundesliste' : esc(BOARD_LABELS[activeBoard] || 'dieser Liste')}“</h3>
         <p>Die Bestenliste wartet auf die erste Regierung. Melde dich mit deinem World-Race-Konto an – nach der ersten gespielten Runde kannst du deinen Punktestand melden, und am Ende jeder Runde trägt sich der Bestwert automatisch ein.</p>
       </div>`}
       ${me && data?.myEntry && data.myEntry.userId === me.id && !allEntries.some(e => e.userId === me.id) ? `<div class="lb-inline-warning" style="margin-top:10px">Dein persönlicher Bestwert: <b>${data.myEntry.score}</b> Punkte (${esc(data.myEntry.statusLabel || '')}) – außerhalb der Top 100.</div>` : ''}
       <div class="lb-meta-row"><span><b>${data?.uniquePlayers ?? allEntries.length}</b> Spieler in dieser Liste · Top ${allEntries.length} angezeigt</span><span>Bestwert pro Spieler und Liste</span></div>`;
+  }
+
+  function syncFriendsBar() {
+    const bar = document.querySelector('#lb-friends-bar');
+    if (!bar) return;
+    bar.hidden = activeBoard !== 'friends';
+    if (bar.hidden) return;
+    const friends = readSavedFriends();
+    bar.innerHTML = `<div class="lb-friends-add"><input id="lb-friend-input" type="text" placeholder="World-Race-Benutzername" maxlength="24" /><button type="button" class="btn secondary tiny" id="lb-friend-add">Hinzufügen</button></div>
+      <div class="lb-friend-chips">${friends.length ? friends.map(u => `<span class="lb-friend-chip">${esc(u)}<button type="button" data-friend-remove="${esc(u)}" aria-label="${esc(u)} entfernen">×</button></span>`).join('') : '<span class="muted-copy">Noch keine Freunde eingetragen. Du siehst hier deine eigenen Bestwerte und die deiner eingetragenen Benutzernamen.</span>'}</div>`;
+    const add = () => {
+      const inp = bar.querySelector('#lb-friend-input');
+      const u = String(inp?.value || '').trim().replace(/[^a-z0-9_äöüß.\-]/gi, '').slice(0, 24).toLowerCase();
+      if (!u) return;
+      const next = [...new Set([...readSavedFriends(), u])];
+      writeSavedFriends(next);
+      loadBoard('friends', false);
+    };
+    bar.querySelector('#lb-friend-add')?.addEventListener('click', add);
+    bar.querySelector('#lb-friend-input')?.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); add(); } });
+    bar.querySelectorAll('[data-friend-remove]').forEach(btn => btn.addEventListener('click', () => {
+      const target = btn.dataset.friendRemove;
+      writeSavedFriends(readSavedFriends().filter(u => u !== target));
+      loadBoard('friends', false);
+    }));
   }
 
   function renderShellState() {
@@ -162,6 +221,7 @@ export function installLeaderboardUi({ openModal, closeModal, toast, getGame, ge
       btn.setAttribute('aria-selected', String(active));
     });
     renderBoardBody();
+    syncFriendsBar();
     const note = modal.querySelector('#lb-note');
     if (note) note.textContent = statusNote;
     const submitBtn = modal.querySelector('#lb-submit-score');
@@ -234,7 +294,9 @@ export function installLeaderboardUi({ openModal, closeModal, toast, getGame, ge
     </div>
     <div class="lb-filters" role="tablist" aria-label="Bestenliste filtern">
       ${LEADERBOARD_BOARDS.map(b => `<button type="button" role="tab" data-lb-board="${b}" class="${b === activeBoard ? 'active' : ''}">${BOARD_LABELS[b]}</button>`).join('')}
+      <button type="button" role="tab" data-lb-board="friends" class="${activeBoard === 'friends' ? 'active' : ''}">Freunde</button>
     </div>
+    <div class="lb-friends-bar" id="lb-friends-bar" ${activeBoard === 'friends' ? '' : 'hidden'}></div>
     <div class="lb-body" id="lb-body"></div>
     <div class="lb-footer">
       <div class="lb-note" id="lb-note"></div>
@@ -249,7 +311,8 @@ export function installLeaderboardUi({ openModal, closeModal, toast, getGame, ge
         if (fromIntro && !isStarted()) setTimeout(() => { if (!isStarted() && !document.querySelector('.modal-backdrop')) openSystemIntro(); }, 20);
       },
       onMount(modal) {
-        modal.querySelectorAll('[data-lb-board]').forEach(btn => btn.addEventListener('click', () => loadBoard(btn.dataset.lbBoard, false)));
+        modal.querySelectorAll('[data-lb-board]').forEach(btn => btn.addEventListener('click', () => { syncFriendsBar(); loadBoard(btn.dataset.lbBoard, false); }));
+        syncFriendsBar();
         modal.querySelector('#lb-refresh').addEventListener('click', () => loadBoard(activeBoard, true));
         modal.querySelector('#lb-submit-score').addEventListener('click', () => submitScore(true));
       }

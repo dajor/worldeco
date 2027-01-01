@@ -1,7 +1,7 @@
 import { VARIABLES, qualityOf, isIdealState, clamp } from './simulation.js';
 
-export const LEADERBOARD_BOARDS = ['all', 'usa', 'china', 'eu', 'klassik'];
-export const BOARD_LABELS = { all: 'Gesamt', usa: 'USA', china: 'China', eu: 'Europa', klassik: 'Klassik' };
+export const LEADERBOARD_BOARDS = ['all', 'usa', 'china', 'eu', 'klassik', 'daily'];
+export const BOARD_LABELS = { all: 'Gesamt', usa: 'USA', china: 'China', eu: 'Europa', klassik: 'Klassik', daily: 'Daily' };
 const STATUSES = ['running', 'finished', 'paradise', 'coup', 'collapse'];
 const SYSTEMS = ['usa', 'china', 'eu', 'klassik'];
 const COUNTRIES = ['kybernetien', 'kybinnien', 'kyborien'];
@@ -40,6 +40,7 @@ export function normalizeScoreSubmission(body) {
     systemId,
     countryId,
     runId: typeof body.runId === 'string' && /^[a-zA-Z0-9_-]{8,80}$/.test(body.runId) ? body.runId : null,
+    dailyKey: typeof body.dailyKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.dailyKey) ? body.dailyKey : null,
     lq: computed.values[4],
     pol: computed.values[7],
     env: computed.values[2]
