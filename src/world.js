@@ -1176,6 +1176,86 @@ export class EcoWorld {
 
   drawBuilding(ctx, b) {
     drawArchitecturalBuilding(ctx, this, b);
+    this.drawRooftopGarden(ctx, b);
+  }
+
+  drawRooftopGarden(ctx, b) {
+    const v = this.values();
+    if (v[0] < 14 || b.w < 18 || b.d < 18) return;
+    const skipTypes = ['tower', 'dome', 'hangar', 'silo', 'greenhouse', 'barn', 'monitor'];
+    if (skipTypes.includes(b.type)) return;
+    const open = this.getCutawayOpen(b);
+    if (open > 0.35) return;
+    const hash = Math.abs(Math.round(b.x * 13 + b.y * 7)) % 26;
+    if (v[0] < 14 + hash * 0.5) return;
+    const z = b.h + 1.4;
+    const inset = 4;
+    const poly = [[b.x + inset, b.y + inset], [b.x + b.w - inset, b.y + inset], [b.x + b.w - inset, b.y + b.d - inset], [b.x + inset, b.y + b.d - inset]];
+    ctx.save();
+    ctx.globalAlpha = 0.88;
+    this.flatPoly(ctx, poly, z, '#88b97c', '#6e9e64', 1.5, 'rgba(55,100,58,.35)');
+    const spots = [[0.25, 0.3], [0.68, 0.28], [0.35, 0.72], [0.74, 0.68]];
+    for (let i = 0; i < spots.length; i++) {
+      const tx = b.x + inset + (b.w - inset * 2) * spots[i][0];
+      const ty = b.y + inset + (b.d - inset * 2) * spots[i][1];
+      const c = this.p(tx, ty, z + 3.5 + (i % 2));
+      ctx.fillStyle = i % 2 ? '#6fa368' : '#5b9459';
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, clamp(this.cam.zoom * 4.5, 2.2, 7), 0, 6.28);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  drawOutdoorLife(ctx, v) {
+    if (v[4] < 12 || !this.data.peoplePaths?.length) return;
+    const rich = clamp((v[4] - 11) / 12, 0, 1);
+    const spots = Math.round(8 + rich * 22);
+    ctx.save();
+    this.applyCamera(ctx);
+    for (let i = 0; i < spots; i++) {
+      const prep = this.data.peoplePaths[(i * 7) % this.data.peoplePaths.length];
+      const pos = samplePolyline(prep, (i * 97.3 + this.time * 2.1 * (i % 2 ? 1 : -1)) % prep.total, (i % 3 - 1) * 3);
+      this.drawPerson(ctx, pos.x, pos.y, i * 1.7 + this.time * 1.5, i % 3 === 0 ? '#d88b3a' : i % 3 === 1 ? '#4a8fa8' : '#c95d5a', i % 2 ? '#e5b994' : '#c98d63', 0.95);
+      if (i % 5 === 0) {
+        const tab = this.p(pos.x + 8, pos.y + 5, 6);
+        ctx.fillStyle = '#f3ede0';
+        ctx.strokeStyle = 'rgba(80,95,95,.35)';
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.arc(tab.x, tab.y, clamp(this.cam.zoom * 5, 2, 8), 0, 6.28);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#e2b34f';
+        const top = this.p(pos.x + 8, pos.y + 5, 16);
+        ctx.beginPath();
+        ctx.moveTo(top.x, top.y);
+        ctx.lineTo(tab.x - 5 * this.cam.zoom, tab.y - 2 * this.cam.zoom);
+        ctx.lineTo(tab.x + 5 * this.cam.zoom, tab.y - 2 * this.cam.zoom);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  drawWeatherEffects(ctx) {
+    const v = this.values();
+    this.applyScreen(ctx);
+    const ctx2 = ctx;
+    if (v[2] >= 14 && this.lightMode !== 'night') {
+      const haze = clamp((v[2] - 12) / 28, 0, 0.25);
+      const o = this.origin();
+      const grad = ctx2.createRadialGradient(o.x, o.y, this.height * 0.1, o.x, o.y, Math.max(this.width, this.height) * 0.62);
+      grad.addColorStop(0, `rgba(146,136,112,${haze})`);
+      grad.addColorStop(1, `rgba(146,136,112,${haze * 0.35})`);
+      ctx2.fillStyle = grad;
+      ctx2.fillRect(0, 0, this.width, this.height);
+    }
+    if (this.state && (this.state.heatwaveUntilRound || 0) >= (this.state.round || 1)) {
+      ctx2.fillStyle = 'rgba(236,148,46,.11)';
+      ctx2.fillRect(0, 0, this.width, this.height);
+    }
   }
 
   getCutawayOpen(b) {
@@ -1282,7 +1362,8 @@ export class EcoWorld {
     this.line(ctx, [this.p(w.x + 1.2, w.y, 5), this.p(w.x + 1.2, w.y, w.size)], ghost ? '#e7a93e' : '#b6c0c0', 1.5);
     ctx.fillStyle = ghost ? '#e7a93e' : '#f7f7f1';
     ctx.beginPath(); ctx.arc(top.x, top.y, 4, 0, 6.28); ctx.fill();
-    const angle = ghost ? 0.3 : this.time * 1.65 + w.phase;
+    const windSpeed = 1.15 + clamp((this.values()[0] - 4) / 14, 0, 1) * 1.75;
+    const angle = ghost ? 0.3 : this.time * 1.65 * windSpeed + w.phase;
     for (let k = 0; k < 3; k++) {
       const a = angle + k * Math.PI * 2 / 3;
       const dx = Math.cos(a), dy = Math.sin(a), len = w.size * 0.34;
@@ -1726,8 +1807,10 @@ export class EcoWorld {
     this.applyCamera(ctx);
     drawGrandTerminal(ctx, this);
     this.drawDynamicItems();
+    this.drawOutdoorLife(ctx, this.values());
     drawExhibitionAccents(ctx, this);
     this.drawNightAtmosphere(ctx);
+    this.drawWeatherEffects(ctx);
     this.drawBoats(ctx);
     this.drawSmoke(ctx);
     this.drawAircraft(ctx);

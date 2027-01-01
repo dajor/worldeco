@@ -15,6 +15,14 @@ import {
 import { explainRound, topChainsForArea, relatedLinksForArea } from './attribution.js';
 import { SCENARIOS, getScenario, createScenarioStats, recordScenarioRound, recordScenarioSpecial, evaluateScenario } from './scenarios.js';
 import { eventRiskPreview } from './riskPreview.js';
+import {
+  FACTION_DEFS, factionMeta, averageFactionApproval, factionPoliticalPressure,
+  currentPollPreview, CAMPAIGN_ACTIONS, applyCampaignAction, isElectionYear, nextElectionRound,
+  buildPromiseOffers, promiseProgress, acceptPromiseOffer, ELECTION_THRESHOLD
+} from './factionsPolitics.js';
+import { todayDailyChallenge, randomDuelSeed, decodeDuelPayload, buildDuelSummary, computeDuelComparison, duelInviteUrl } from './dailyDuel.js';
+import { computeLeaderboardScore } from './leaderboardScore.js';
+import { AmbientSoundscape } from './soundscape.js';
 import { EcoWorld } from './world.js';
 import { ZONE_SHAPES } from './worldData.js';
 import { NetworkView, curveChartSvg } from './network.js';
@@ -55,6 +63,11 @@ let cinemaMode = false;
 let replayTimer = null;
 let replayActive = false;
 let replayIndex = 0;
+let pendingDuelChallenge = null;
+try {
+  const token = new URLSearchParams(window.location.search).get('duell');
+  if (token) pendingDuelChallenge = decodeDuelPayload(token);
+} catch { pendingDuelChallenge = null; }
 
 class SoundEngine {
   constructor() {
@@ -88,10 +101,14 @@ class SoundEngine {
     this.enabled = !this.enabled;
     localStorage.setItem(SOUND_KEY, this.enabled ? 'on' : 'off');
     if (this.enabled) this.chime();
+    this.ambient.update(game?.values, this.enabled && !document.hidden);
     return this.enabled;
   }
 }
 const sound = new SoundEngine();
+sound.ambient = new AmbientSoundscape();
+window.addEventListener('pointerdown', () => { if (sound.enabled) sound.ambient.unlock(); }, { capture: true });
+document.addEventListener('visibilitychange', () => { sound.ambient.update(game?.values, sound.enabled && !document.hidden); });
 
 function hydrateIcons(root = document) {
   root.querySelectorAll('[data-icon]').forEach(el => {
@@ -170,6 +187,13 @@ function normalizeLoadedGame(raw) {
   merged.runId = typeof raw.runId === 'string' ? raw.runId : makeRunId();
   merged.scenarioId = typeof raw.scenarioId === 'string' && getScenario(raw.scenarioId) ? raw.scenarioId : null;
   merged.scenarioStats = { ...createScenarioStats(), ...(raw.scenarioStats || {}) };
+  merged.factions = raw.factions && typeof raw.factions === 'object' ? raw.factions : base.factions;
+  merged.promises = Array.isArray(raw.promises) ? raw.promises : [];
+  merged.promiseHistory = Array.isArray(raw.promiseHistory) ? raw.promiseHistory : [];
+  merged.electionBonus = Number(raw.electionBonus || 0);
+  merged.electionHistory = Array.isArray(raw.electionHistory) ? raw.electionHistory : [];
+  merged.challenge = raw.challenge && typeof raw.challenge === 'object' ? raw.challenge : null;
+  merged.lastElectionResult = raw.lastElectionResult || null;
   return merged;
 }
 
@@ -451,6 +475,16 @@ function renderDynamic() {
   } else crisisBanner.hidden = true;
 
   renderAreas();
+  renderFactionsCard();
+  renderElectionBox();
+  sound.ambient.update(values, sound.enabled && !document.hidden);
+  const challengePill = $('#challenge-pill');
+  if (challengePill) {
+    if (game.challenge) {
+      challengePill.hidden = false;
+      challengePill.textContent = game.challenge.mode === 'daily' ? `Daily · ${game.challenge.key?.slice(5)}` : game.challenge.opponent ? `Duell vs ${game.challenge.opponent.n}` : 'Duell (dein Lauf)';
+    } else challengePill.hidden = true;
+  }
 
   $('#ap-current').textContent = String(game.ap);
   $('#ap-spent').textContent = String(spent);
@@ -644,6 +678,55 @@ function systemChoiceCardHtml(systemId) {
   </article>`;
 }
 
+function challengeIntroHtml() {
+  const daily = todayDailyChallenge();
+  const o = pendingDuelChallenge;
+  const duelCard = o ? (() => {
+    const oppScore = computeLeaderboardScore(o.v, o.r, o.st).score;
+    const sysName = getPoliticalSystem(o.y).name;
+    return `<div class="duel-invite-banner"><div class="duel-invite-copy"><span class="eyebrow">DUELL-HERAUSFORDERUNG VON ${escHtml(o.n.toUpperCase())}</span>
+      <h4>${escHtml(o.n)} hat ${oppScore} Punkte geholt (${o.r} Runden · ${sysName})</h4>
+      <p>Gleiche Ereignis-Reihenfolge (Seed #${o.s}). Übernimm für den fairsten Vergleich Land und Modell der Herausforderung.</p></div>
+      <div class="inline-actions"><button type="button" class="btn accent" id="start-duel-from-link-btn">Duell gegen ${escHtml(o.n)} starten ${icon('arrow', 15)}</button><button type="button" class="btn ghost tiny" id="dismiss-duel-link-btn">Nur frei spielen</button></div></div>`;
+  })() : '';
+  return `<div class="challenge-intro-wrap">
+    ${duelCard}
+    <div class="daily-duel-bar">
+      <div class="daily-box"><div class="daily-box-head"><span class="eyebrow">DAILY CHALLENGE · GLEICHE BEDINGUNGEN FÜR ALLE</span><b>${escHtml(daily.shortLabel)}</b></div>
+        <p>Heute eine feste Ereigniskette (Seed #${daily.seed.toString(16).slice(0, 5)}) – die Daily-Bestenliste misst nur diese Bedingungen. Wähle deine Machtform:</p>
+        <div class="inline-actions"><button type="button" class="btn primary tiny" data-daily-system="usa">Daily USA</button><button type="button" class="btn accent tiny" data-daily-system="china">Daily China</button><button type="button" class="btn secondary tiny" data-daily-system="eu">Daily Europa</button></div>
+      </div>
+      <div class="duel-own-box"><span class="eyebrow">FREUNDE-DUELL PER LINK</span><p>Spiele deinen Lauf mit festem Seed, schick am Ende den Link an Freunde – sie spielen die exakt gleichen Ereignisse und bekommen den Direktvergleich.</p><button type="button" class="btn secondary tiny" id="start-own-duel-btn">${icon('sparkle', 13)} Eigenen Duell-Lauf starten</button></div>
+    </div>
+  </div>`;
+}
+
+function startDailyChallenge(systemId = 'usa') {
+  const daily = todayDailyChallenge();
+  const sys = POLITICAL_SYSTEMS[systemId] ? systemId : 'usa';
+  const terrain = POLITICAL_SYSTEMS[sys]?.defaultTerrain || 'kybernetien';
+  startNewGame(terrain, {
+    systemId: sys,
+    dynamicEvents: true,
+    coupRisk: true,
+    tutorial: false,
+    challenge: { mode: 'daily', key: daily.key, seed: daily.seed }
+  });
+}
+
+function startOwnDuelRun(opponent = null, systemId = null, countryId = null) {
+  const seed = opponent?.s || randomDuelSeed();
+  const y = systemId || opponent?.y || 'usa';
+  const c = countryId || opponent?.c || POLITICAL_SYSTEMS[y]?.defaultTerrain || 'kybernetien';
+  startNewGame(c, {
+    systemId: y,
+    dynamicEvents: true,
+    coupRisk: true,
+    tutorial: false,
+    challenge: { mode: 'duel', seed, opponent: opponent || null }
+  });
+}
+
 function openIntro(fromGame = false) {
   const saved = readSavedGame();
   const options = game.options || { dynamicEvents: true, coupRisk: true, tutorial: true };
@@ -668,6 +751,7 @@ function openIntro(fromGame = false) {
     </div>
     <div class="intro-countries">
       ${saved ? `<div class="saved-game-bar"><div><b>Gespeicherter Spielstand</b><p>${savedLabel} · Runde ${saved.round} · lokal gespeichert</p></div><button type="button" class="btn secondary" data-resume-saved>${icon('play', 15)} Fortsetzen</button></div>` : ''}
+      ${challengeIntroHtml()}
       <div class="section-kicker-row"><h3>Wählen Sie Ihr politisches Modell</h3><span class="eyebrow">Jedes System hat echte Vorteile</span></div>
       <div class="system-choice-grid">${['usa', 'china', 'eu'].map(systemChoiceCardHtml).join('')}</div>
       <div class="classic-mode-bar"><span><b>worldeco Klassik</b> mit Original-Regeln – in Kybernetien, Kybinnien oder Kyborien.</span><button type="button" class="btn ghost tiny" id="toggle-classic-btn">Klassik anzeigen</button></div>
@@ -680,6 +764,7 @@ function openIntro(fromGame = false) {
         <label class="check-label"><input type="checkbox" id="opt-events" ${options.dynamicEvents ? 'checked' : ''}/> Dynamische Ereigniskarten</label>
         <label class="check-label"><input type="checkbox" id="opt-coup" ${options.coupRisk ? 'checked' : ''}/> Staatsstreich-Gefahr</label>
         <label class="check-label"><input type="checkbox" id="opt-tutorial" ${options.tutorial ? 'checked' : ''}/> Spielhinweise</label>
+        <label class="check-label"><input type="checkbox" id="opt-elections" ${options.elections !== false ? 'checked' : ''}/> Wahltermine & Wahlkampf</label>
       </div>
       <button type="button" class="btn ghost tiny" id="intro-leaderboard-btn">${icon('trophy', 15)} Bestenliste</button>
       <button type="button" class="btn ghost tiny" id="intro-help-btn">${icon('help', 15)} Regeln & Bedienung</button>
@@ -694,7 +779,8 @@ function openIntro(fromGame = false) {
           systemId,
           dynamicEvents: modal.querySelector('#opt-events').checked,
           coupRisk: modal.querySelector('#opt-coup').checked,
-          tutorial: modal.querySelector('#opt-tutorial').checked
+          tutorial: modal.querySelector('#opt-tutorial').checked,
+          elections: modal.querySelector('#opt-elections')?.checked !== false
         });
       }));
       modal.querySelectorAll('[data-start-country]').forEach(btn => btn.addEventListener('click', () => {
@@ -702,7 +788,8 @@ function openIntro(fromGame = false) {
           systemId: 'klassik',
           dynamicEvents: modal.querySelector('#opt-events').checked,
           coupRisk: modal.querySelector('#opt-coup').checked,
-          tutorial: modal.querySelector('#opt-tutorial').checked
+          tutorial: modal.querySelector('#opt-tutorial').checked,
+          elections: modal.querySelector('#opt-elections')?.checked !== false
         });
       }));
       modal.querySelector('#toggle-classic-btn').addEventListener('click', ev => {
@@ -733,13 +820,21 @@ function openIntro(fromGame = false) {
       });
       modal.querySelector('#intro-help-btn').addEventListener('click', () => openHelpModal(() => openIntro(fromGame)));
       modal.querySelector('#intro-leaderboard-btn').addEventListener('click', () => leaderboardUi?.openLeaderboard({ fromIntro: true }));
+      modal.querySelectorAll('[data-daily-system]').forEach(btn => btn.addEventListener('click', () => startDailyChallenge(btn.dataset.dailySystem)));
+      modal.querySelector('#start-duel-from-link-btn')?.addEventListener('click', () => { if (pendingDuelChallenge) startOwnDuelRun(pendingDuelChallenge); });
+      modal.querySelector('#dismiss-duel-link-btn')?.addEventListener('click', () => { pendingDuelChallenge = null; try { history.replaceState({}, '', location.pathname); } catch { /* ignore */ } openIntro(fromGame); });
+      modal.querySelector('#start-own-duel-btn')?.addEventListener('click', () => startOwnDuelRun(null));
     }
   });
 }
 
 function startNewGame(countryId, options = game.options) {
+  const challenge = options.challenge && typeof options.challenge === 'object' ? structuredClone(options.challenge) : null;
   const opts = { ...options, systemId: options.systemId || game.systemId || 'klassik' };
+  if (challenge?.seed) opts.seed = challenge.seed;
   game = createInitialState(countryId, opts);
+  game.challenge = challenge;
+  if (challenge) game.options.dynamicEvents = true;
   const authState = authUi?.auth?.snapshot?.();
   game.saveScope = authState?.authenticated && authState.user?.id ? `user_${authState.user.id}` : 'local';
   game.ownerId = game.saveScope === 'local' ? null : game.saveScope.slice(5);
@@ -774,6 +869,13 @@ function startNewGame(countryId, options = game.options) {
   refreshInsets(true);
   const activeSystem = getPoliticalSystem(game.systemId);
   setTicker(`Willkommen: ${activeSystem.id === 'klassik' ? COUNTRIES[countryId].name : `${activeSystem.name}-Modell in ${COUNTRIES[countryId].name}`}.`, `Sie starten mit ${game.ap} Aktionspunkten. ${activeSystem.id === 'klassik' ? COUNTRIES[countryId].tagline : activeSystem.tagline}`);
+  if (game.challenge) {
+    if (game.challenge.mode === 'daily') {
+      toast(`Daily Challenge gestartet – gleiche Ereignis-Reihenfolge für alle (Seed #${game.challenge.seed.toString(16).slice(0, 6)})`, 'good');
+    } else {
+      toast(game.challenge.opponent ? `Duell gegen ${game.challenge.opponent.n} – dieselben Ereignisse, jetzt besser regieren!` : 'Duell-Lauf gestartet – am Ende per Link an Freunde weitergeben', 'good');
+    }
+  }
   $('#onboarding-tip').hidden = !game.options.tutorial;
   renderAll();
   saveGame();
@@ -1342,6 +1444,8 @@ function openHelpModal(returnCallback = null) {
       <div class="help-card"><h4>3. Haushalt und Restpunkte</h4><p>Pro Runde stehen begrenzte AP bereit. Unverplante Restpunkte und Beiträge aus Produktion, Vertrauen, Bevölkerung und Lebensqualität bilden das Budget des Folgejahres. Entwicklungshilfe unterstützt vor allem Kyborien anfangs.</p></div>
       <div class="help-card"><h4>4. Zeitverzögerung & Kipppunkte</h4><p>Manche Wirkungen treffen erst ein oder zwei Jahre später ein. Politik unter <b>−10</b> oder eine anhaltende Doppelkrise führt zum <b>Staatsstreich</b>. Alle acht Zielbereiche über zwei Runden bedeuten den <b>Paradieszustand</b>.</p></div>
       <div class="help-card"><h4>Kamera und Miniaturwelt</h4><p>Ziehen mit Maus oder Finger schwenkt die Kamera. Mausrad, Trackpad-Zwei-Finger-Geste, Pinch mit zwei Fingern, Doppelklick oder die Tasten <kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd> steuern den Zoom. Ein Klick auf Gebäude oder Pins öffnet den Bereich.</p></div>
+      <div class="help-card"><h4>5. Fraktionen, Versprechen & Wahlen</h4><p>Fünf Interessengruppen (links „Interessengruppen“ oder Klick auf die Karte) reagieren unterschiedlich auf deinen Haushalt; ihr Mittelwert wirkt mit ±0 bis ±3 auf Politik. <b>Versprechen</b> geben dir Fristen mit Bonus oder Strafe. In <b>Jahr 6 und 12</b> stehen Wahlen an (China: Parteitag) – unter 45 % Zustimmung droht in Jahr 6 die Abwahl. Im Wahljahr kannst du gegen AP in den Wahlkampf gehen.</p></div>
+      <div class="help-card"><h4>Daily, Duell, Weltreaktion & Ton</h4><p><b>Daily Challenge</b> und <b>Duell-Links</b> nutzen einen festen Seed für identische Ereignisfolgen – die Daily-Liste und Freunde-Tab stehen in der Bestenliste. Die Welt zeigt Sanierung über Dachgärten und Windtempo, Umwelt über Rauch & Dunst, Lebensqualität über Straßenleben. Die Lautstärketaste schaltet Effekte und leises Umgebungsgeräusch (Vögel, Stadt, Protest bei Unruhe) ein/aus.</p></div>
       <div class="help-card"><h4>Wirkungsnetz, KI & Tasten</h4><p><kbd>N</kbd> öffnet das Wirkungsnetz, <kbd>H</kbd> diese Hilfe, <kbd>Esc</kbd> schließt Dialoge. Der KI-Berater simuliert Strategien lokal über drei Jahre – ohne externe API. Spielstände werden automatisch lokal gespeichert.</p></div>
     </div>
     <p class="sources-note">Unabhängige Neuinszenierung mit eigenem Code, eigenen Grafiken und ergänztem Ereignis- und Prognosemodell. Fachlicher Bezug: <a href="https://www.frederic-vester.de/deu/ecopolicy/" target="_blank" rel="noopener">ecopolicy von Frederic Vester</a> und die offizielle <a href="https://www.system-logics.de/ecopolicy" target="_blank" rel="noopener">Browser-Version</a>. Ländernamen: Kybernetien, Kybinnien (Schwellenland), Kyborien.</p>
@@ -1607,6 +1711,167 @@ function scenarioReportNoteHtml() {
   return `<div class="effect-pills" style="margin-bottom:10px"><span class="tone-badge tone-${color}">Szenario „${ev.name}“: ${ev.statusNote}</span><span class="muted-copy" style="font-size:11px">${ev.progressText}</span></div>`;
 }
 
+function renderFactionsCard() {
+  const box = $('#factions-card');
+  if (!box) return;
+  const f = game.factions || {};
+  const avg = Math.round(averageFactionApproval(f));
+  const pressure = factionPoliticalPressure(f);
+  const activeCount = (game.promises || []).length;
+  box.innerHTML = `<div class="factions-mini-head"><span class="eyebrow">INTERESSENGRUPPEN</span><b>Ø ${avg} %${pressure ? ` <small>(${pressure > 0 ? '+' : ''}${pressure} Pol)</small>` : ''}</b></div>
+    <div class="fac-mini-grid">${FACTION_DEFS.map(d => {
+      const val = Math.round(f[d.key] ?? 52);
+      return `<div class="fac-mini-cell"><span>${d.short}</span><b>${val}%</b><i><u style="width:${val}%;background:${d.color}"></u></i></div>`;
+    }).join('')}</div>
+    <div class="factions-mini-foot">${activeCount ? `<span class="fac-promise-dot">${activeCount} aktive(s) Versprechen</span>` : '<span>Versprechen & Details</span>'}${icon('chevron', 12)}</div>`;
+}
+
+function escHtml(v) {
+  return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function openFactionsModal() {
+  const f = game.factions || {};
+  const avg = Math.round(averageFactionApproval(f));
+  const pressure = factionPoliticalPressure(f);
+  const offers = buildPromiseOffers(game);
+  const active = game.promises || [];
+  const isChina = game.systemId === 'china';
+
+  const cardsHtml = FACTION_DEFS.map(d => {
+    const val = Math.round(f[d.key] ?? 52);
+    const delta = Math.round(game.factionDeltas?.[d.key] || 0);
+    return `<div class="subpanel faction-detail-card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h4 style="margin:0">${d.name}</h4><b style="font-family:'IBM Plex Mono',monospace;color:${d.color};font-size:16px">${val} %</b></div>
+      <div class="area-mini-track" style="height:6px;margin:6px 0"><div class="area-mini-fill" style="width:${val}%;background:${d.color}"></div></div>
+      <p class="body-copy" style="font-size:11px;margin:0">${d.description}</p>
+      <p class="muted-copy" style="font-size:10px;margin-top:4px">Letzter Haushalts-Effekt: <b class="${delta > 0 ? 'pos' : delta < 0 ? 'neg' : ''}">${delta > 0 ? '+' : ''}${delta} %</b></p></div>`;
+  }).join('');
+
+  const activeHtml = active.length ? active.map(p => {
+    const pr = promiseProgress(p, game.values);
+    const fm = factionMeta(p.factionKey);
+    return `<div class="subpanel" style="margin-top:6px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b style="font-size:12px">${escHtml(p.label)}</b><span class="tone-badge tone-${pr.met ? 'good' : 'warn'}">${pr.met ? 'aktuell erfüllt' : 'noch offen'}</span></div>
+      <p class="body-copy" style="font-size:11px;margin-top:4px">Auftrag für <b>${fm.name}</b> · Frist: Runde ${p.dueRound} · aktuell ${pr.current} / Ziel ${pr.target}</p>
+      <p class="muted-copy" style="font-size:10px">Eingelöst: +${p.rewardPol} Politik & +${p.factionReward}% Fraktionszustimmung · Gebrochen: ${p.penaltyPol} Politik & ${p.factionPenalty}% Fraktionszustimmung.</p></div>`;
+  }).join('') : '<p class="body-copy" style="font-size:11.5px">Derzeit hast du keine aktiven Versprechen gegeben. Nur gegebene Versprechen können gebrochen werden – abgelehnte Anfragen kosten nichts.</p>';
+
+  const offersHtml = offers.length ? offers.map((o, i) => {
+    const fm = factionMeta(o.factionKey);
+    return `<div class="subpanel promise-offer-card"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>${escHtml(o.label)}</b><span class="eyebrow" style="color:${fm.color}">${fm.short}</span></div>
+      <p class="muted-copy" style="font-size:10.5px;margin:5px 0 8px">Bis Runde ${o.dueRound}. Bonus bei Erfolg: +${o.rewardPol} Politik · Strafe bei Bruch: ${o.penaltyPol} Politik und deutlich weniger Vertrauen dieser Fraktion.</p>
+      <button type="button" class="btn secondary tiny" data-accept-promise="${i}">Dieses Versprechen geben</button></div>`;
+  }).join('') : `<p class="body-copy" style="font-size:11.5px">Aktuell keine neuen Anfragen möglich (max. 3 gleichzeitig, und keine neuen Versprechen in der letzten Runde).</p>`;
+
+  const historyNotes = [];
+  for (const e of (game.electionHistory || []).slice(0, 3)) historyNotes.push(`${e.kind === 'plenum' ? 'Parteitag' : 'Wahl'} Jahr ${e.round}: ${e.won ? 'gewonnen' : 'verloren'} (${e.support} %)`);
+  for (const p of (game.promiseHistory || []).slice(0, 3)) historyNotes.push(`${p.kept ? 'Eingelöst' : 'Gebrochen'}: ${p.label}`);
+
+  openModal(`${closeButton()}<div class="modal-body">
+    <div class="modal-header"><span class="eyebrow">INTERESSEN, VERSPRECHEN & MACHT</span><h2>Die fünf Kräfte im Land</h2>
+    <p class="modal-lead">Jede Entscheidung bewegt Interessengruppen unterschiedlich. Ihr Durchschnitt wirkt jedes Jahr mit ±0 bis ±3 auf dein <b>Politik</b>-Vertrauen. Heute: <b>Ø ${avg} %</b> (${pressure >= 0 ? '+' : ''}${pressure} Politik-Druck).</p></div>
+    <div class="faction-detail-grid">${cardsHtml}</div>
+    <h4 class="inspector-subhead">Deine laufenden Versprechen (${active.length}/3)</h4>
+    ${activeHtml}
+    <h4 class="inspector-subhead">Anfragen aus den Fraktionen</h4>
+    <p class="muted-copy" style="font-size:11px;margin:0 0 6px">Auf Wunsch übernimmst du ein konkretes Ziel mit Frist. Du musst keines annehmen – aber ein gebrochenes Versprechen ist teuer.</p>
+    <div class="promise-offer-grid">${offersHtml}</div>
+    ${historyNotes.length ? `<p class="compact-note" style="margin-top:10px"><b>Bilanz zuletzt:</b> ${historyNotes.map(escHtml).join(' · ')}</p>` : ''}
+  </div><div class="modal-footer"><span class="muted-copy" style="font-size:11px">${isChina ? 'In China ersetzt der Parteitag die Wahl.' : `Nächster Wahltermin: Jahr ${nextElectionRound(game.round, game.maxRounds) || '–'}`}</span><span class="spacer"></span><button type="button" class="btn primary" data-close-modal>Schließen</button></div>`, {
+    onMount(modal) {
+      modal.querySelectorAll('[data-accept-promise]').forEach(btn => btn.addEventListener('click', () => {
+        const offer = buildPromiseOffers(game)[Number(btn.dataset.acceptPromise)];
+        if (!offer) return;
+        const next = acceptPromiseOffer(game, offer);
+        if (next !== game) {
+          game = next;
+          saveGame();
+          renderAll();
+          toast('Versprechen gegeben – auf deinen Balken achten', 'good');
+        }
+        openFactionsModal();
+      }));
+    }
+  });
+}
+
+function renderElectionBox() {
+  const box = $('#election-box');
+  if (!box) return;
+  if (!started || game.status !== 'running' || game.options?.elections === false) { box.hidden = true; return; }
+  const maxR = game.maxRounds || 12;
+  const nextEl = nextElectionRound(game.round, maxR);
+  if (!nextEl) { box.hidden = true; return; }
+  const poll = currentPollPreview(game);
+  const isChina = game.systemId === 'china';
+  const threshold = isChina ? 42 : ELECTION_THRESHOLD;
+  const inElectionYear = isElectionYear(game.round, maxR);
+  const canCampaign = inElectionYear && game.lastCampaignRound !== game.round;
+  const free = freeAP(game);
+  box.hidden = false;
+  if (!inElectionYear) {
+    box.innerHTML = `<div class="election-next-line" title="Umfrageprognose – Zielschwelle für Mandat/Parteitag">🗳 ${isChina ? 'Parteitag' : 'Wahl'} in Jahr ${nextEl} · Umfrage aktuell <b>${poll} %</b> (Ziel ≥ ${threshold} %)</div>`;
+    return;
+  }
+  const campaignBtns = canCampaign ? `<div class="campaign-actions">${CAMPAIGN_ACTIONS.map(a => `<button type="button" class="btn ${a.kind === 'rally' ? 'primary' : a.kind === 'ads' ? 'secondary' : 'ghost'} tiny" data-campaign="${a.kind}" ${free < a.cost ? 'disabled' : ''} title="${a.summary}">${isChina ? a.nameChina : a.name} · ${a.cost} AP</button>`).join('')}</div>` : `<p class="election-used-note">Wahlkampfaktion für dieses Jahr bereits beschlossen · aktueller Umfrage-Bonus: <b>+${game.electionBonus || 0}</b></p>`;
+  box.innerHTML = `<div class="election-live-card">
+    <div class="election-live-head"><b>${isChina ? 'Parteitag / Plenum' : game.round >= maxR ? 'Abschlusswahl' : 'Zwischenwahl'} in diesem Jahr</b><strong>${poll} %</strong></div>
+    <div class="election-poll-track"><i style="width:${poll}%"></i><span style="left:${threshold}%" title="Schwelle ${threshold} %"></span></div>
+    <p class="election-target-note">${isChina ? `Stabilitätsquote ≥ ${threshold} % und Politik ≥ −2 nötig. Verlust kostet das Vertrauen der Führung.` : game.round < maxR ? `Abstimmung am Ende von Jahr ${game.round}: Unter ${threshold} % verlierst du das Mandat (Abwahl).` : `Amtswahl nach 12 Jahren: Mit ≥ ${threshold} % geht deine Amtszeit als Wahlsieg in die Bilanz ein.`}</p>
+    ${campaignBtns}
+  </div>`;
+  box.querySelectorAll('[data-campaign]').forEach(btn => btn.addEventListener('click', () => {
+    const next = applyCampaignAction(game, btn.dataset.campaign);
+    if (next === game) { toast('Wahlkampfaktion nicht möglich – prüfe freie AP oder ob schon eine Aktion geplant ist.', 'warn'); return; }
+    game = next;
+    sound.chime();
+    world.setState(game, game.allocations);
+    renderAll();
+    saveGame();
+    toast(game.lastSystemAction.title, 'good');
+  }));
+}
+
+function duelSummaryHtml(g) {
+  if (g.challenge?.mode !== 'duel') return '';
+  const mySummary = buildDuelSummary(g, g.playerName || 'Du');
+  const opp = g.challenge.opponent;
+  if (!opp) {
+    const link = duelInviteUrl(mySummary);
+    return `<div class="subpanel duel-result-panel" style="margin-top:12px;background:#eef6f1;border-color:#bdd8c8">
+      <span class="eyebrow">DEIN DUELL-STARTLAUF IST FERTIG</span>
+      <h4 style="margin:4px 0">Jetzt Freunde mit exakt denselben Ereignissen herausfordern</h4>
+      <p class="body-copy" style="font-size:11.5px">Über deinen Link spielen deine Freunde mit demselben Seed (#${mySummary.s}) und starten direkt im Vergleich gegen dein Ergebnis.</p>
+      <div class="duel-link-row"><input readonly value="${escHtml(link)}" aria-label="Duell-Link" /><button type="button" class="btn primary tiny" data-copy-duel-link>Kopieren</button></div>
+    </div>`;
+  }
+  const cmp = computeDuelComparison(mySummary, opp);
+  const { myScore, oppScore, diff } = cmp;
+  const winnerText = diff > 0 ? `Du gewinnst das Duell! (+${diff} Punkte Vorsprung)` : diff < 0 ? `${escHtml(opp.n)} gewinnt (${diff} Punkte Differenz)` : 'Unentschieden – exakt gleiche Punktzahl!';
+  const badgeTone = diff > 0 ? 'good' : diff < 0 ? 'bad' : 'mid';
+  const link = duelInviteUrl(mySummary);
+  const areaRows = VARIABLES.map((v, i) => {
+    const mine = Math.round(g.values[i]), theirs = opp.v[i];
+    return `<tr><td>${v.name}</td><td>${mine}</td><td>${theirs}</td><td style="color:${mine - theirs === 0 ? 'inherit' : qualityOf(i, mine) >= qualityOf(i, theirs) ? 'var(--good)' : 'var(--coral)'}">${mine - theirs > 0 ? '+' : ''}${mine - theirs}</td></tr>`;
+  }).join('');
+  return `<div class="subpanel duel-result-panel" style="margin-top:12px;background:#f3f7f4;border-color:#bfd6c8">
+    <span class="eyebrow">DUELLBILANZ · DIREKTER VERGLEICH</span>
+    <h3 style="margin:4px 0 8px">${winnerText}</h3>
+    <div class="duel-score-row"><div><span>Du</span><strong>${myScore}</strong><small>${g.completedRounds} Runden</small></div><div class="duel-vs">VS</div><div><span>${escHtml(opp.n)}</span><strong>${oppScore}</strong><small>${opp.r} Runden</small></div></div>
+    <div class="table-scroll"><table class="forecast-table"><thead><tr><th>Bereich</th><th>Du</th><th>${escHtml(opp.n)}</th><th>Δ</th></tr></thead><tbody>${areaRows}</tbody></table></div>
+    <div class="effect-pills" style="margin-top:8px"><span class="tone-badge tone-${badgeTone}">Seed #${opp.s}</span><button type="button" class="btn secondary tiny" data-copy-duel-link>Revanche-Link kopieren</button></div>
+    <div class="duel-link-row" style="margin-top:6px"><input readonly value="${escHtml(link)}" aria-label="Revanche-Link" /></div>
+  </div>`;
+}
+
+function bindDuelButtonsInModal(modal) {
+  modal.querySelectorAll('[data-copy-duel-link]').forEach(btn => btn.addEventListener('click', async () => {
+    const input = modal.querySelector('.duel-link-row input');
+    const text = input?.value || '';
+    try { await navigator.clipboard.writeText(text); toast('Duell-Link kopiert – schick ihn an deine Freunde!', 'good'); }
+    catch { if (input) { input.focus(); input.select(); } toast('Link ist markiert – bitte manuell kopieren.'); }
+  }));
+}
+
 function openEndModal(kind) {
   const isCoup = kind === 'coup';
   const balance = evaluateBalance(game);
@@ -1623,6 +1888,7 @@ function openEndModal(kind) {
         <div class="subpanel"><h4>Lehre aus der Kettenwirkung</h4><p class="body-copy">${game.lastTrace.length ? game.lastTrace.filter(t => t.to === (game.endVariable ?? 7) && t.delta).slice(-2).map(t => `${VARIABLES[t.from].name} verursachte zuletzt ${t.delta > 0 ? '+' : ''}${t.delta} in ${VARIABLES[t.to].name}.`).join(' ') : 'Einzelne Zielwerte ohne Rücksicht auf Verzögerungen und Vertrauen zu steigern, destabilisiert das Ganze.'}</p></div>
       </div>
     </div>
+    <div class="modal-body" style="padding-top:0">${duelSummaryHtml(game)}</div>
     <div class="modal-footer">
       <button type="button" class="btn secondary" id="end-history-btn">${icon('chart', 15)} Verlauf analysieren</button>
       <button type="button" class="btn secondary" id="end-countries-btn">Anderes Land</button>
@@ -1631,6 +1897,7 @@ function openEndModal(kind) {
     </div>`, {
     className: 'coup-modal', locked: true,
     onMount(modal) {
+      bindDuelButtonsInModal(modal);
       modal.querySelector('#restart-same-btn').addEventListener('click', () => startNewGame(game.countryId, game.options));
       modal.querySelector('#end-countries-btn').addEventListener('click', () => openIntro(true));
       modal.querySelector('#end-history-btn').addEventListener('click', () => openHistoryModal(() => openEndModal(kind)));
@@ -1673,8 +1940,10 @@ function openCertificateModal() {
     <p class="body-copy" style="max-width:56ch;margin:8px auto 0">${game.endReason || 'Das Ergebnis zeigt die Summe Ihrer kurzfristigen Impulse und langfristigen Rückkopplungen.'}</p>
   </div></div>
   <div class="modal-body" style="padding-top:0"><div class="result-grid">${VARIABLES.map((v, i) => `<div class="result-tile"><div class="result-tile-top"><span>${v.name}</span></div><div class="result-value-row"><strong>${fmt(game.values[i])}</strong><span class="delta-chip ${qualityOf(i, game.values[i]) >= 0.6 ? 'good' : 'neutral'}">${getZone(i, game.values[i]).score}/10</span></div></div>`).join('')}</div></div>
+  ${game.challenge?.mode === 'duel' ? `<div class="modal-body" style="padding-top:0">${duelSummaryHtml(game)}</div>` : ''}
   <div class="modal-footer"><button type="button" class="btn secondary" id="cert-history-btn">${icon('chart', 15)} Verlauf & Export</button><span class="spacer"></span><button type="button" class="btn secondary" id="cert-other-btn">Anderes Land</button><button type="button" class="btn primary" id="cert-restart-btn">${icon('refresh', 15)} Neue Amtszeit</button></div>`, {
     onMount(modal) {
+      bindDuelButtonsInModal(modal);
       modal.querySelector('#cert-history-btn').addEventListener('click', () => openHistoryModal(() => openCertificateModal()));
       modal.querySelector('#cert-other-btn').addEventListener('click', () => openIntro(true));
       modal.querySelector('#cert-restart-btn').addEventListener('click', () => startNewGame(game.countryId, game.options));
@@ -1705,6 +1974,7 @@ function bindControls() {
   $('#network-fit-btn').addEventListener('click', () => { networkView.selectedLink = null; networkView.selectedNode = null; networkView.highlightedLinks = null; networkView.filter = 'all'; networkView.render(game); });
   $('#left-network-link').addEventListener('click', () => setNetworkOpen(true));
   $('#open-history-btn').addEventListener('click', () => openHistoryModal());
+  $('#factions-card')?.addEventListener('click', () => { if (!simulating) openFactionsModal(); });
   $('#leaderboard-btn').addEventListener('click', () => leaderboardUi?.openLeaderboard({ fromIntro: false }));
   $('#open-advisor-top-btn').addEventListener('click', openAdvisorModal);
   $('#advisor-btn').addEventListener('click', openAdvisorModal);
@@ -1877,7 +2147,10 @@ const worlecoApi = {
   simulate: simulateCurrentRound,
   setNetworkOpen,
   openAdvisorModal,
+  openFactionsModal,
   openAreaModal,
+  startDaily: (systemId = 'usa') => startDailyChallenge(systemId),
+  startDuelRun: (opponent = null) => startOwnDuelRun(opponent),
   setCinemaMode,
   setMobileSheet,
   startReplay,

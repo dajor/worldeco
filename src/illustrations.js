@@ -92,7 +92,7 @@ export function laurelSeal() {
 
 export function systemArt(systemId) {
   if (systemId === 'usa') {
-    return `<svg viewBox="0 0 360 160" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+    return `<svg viewBox="0 0 360 160" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <defs><linearGradient id="usSky" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#2a5687"/><stop offset="1" stop-color="#8cb3cf"/></linearGradient></defs>
       <rect width="360" height="160" fill="url(#usSky)"/>
       <g opacity=".92" transform="translate(22 20)"><rect width="112" height="68" rx="4" fill="#f6f3ec"/><g fill="#c83d38">${[0,10,20,30,40,50,60].map(y => `<rect x="0" y="${y}" width="112" height="5.5"/>`).join('')}</g><rect width="48" height="38" fill="#264c84"/><g fill="#fff">${[8,18,28,38].map(x => [8,18,28].map(y => `<circle cx="${x}" cy="${y}" r="1.6"/>`).join('')).join('')}</g></g>
@@ -101,7 +101,7 @@ export function systemArt(systemId) {
     </svg>`;
   }
   if (systemId === 'china') {
-    return `<svg viewBox="0 0 360 160" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+    return `<svg viewBox="0 0 360 160" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <defs><linearGradient id="cnSky" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#a92423"/><stop offset="1" stop-color="#e04b38"/></linearGradient></defs>
       <rect width="360" height="160" fill="url(#cnSky)"/>
       <circle cx="288" cy="32" r="24" fill="#f3c64f" opacity=".85"/>
@@ -111,7 +111,7 @@ export function systemArt(systemId) {
       <rect x="0" y="140" width="360" height="20" fill="#6f1d1d" opacity=".45"/>
     </svg>`;
   }
-  return `<svg viewBox="0 0 360 160" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+  return `<svg viewBox="0 0 360 160" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
     <rect width="360" height="160" fill="#dce8f6"/>
     <rect x="0" y="0" width="360" height="110" fill="#2c57a0"/>
     <g fill="#f5cd4a">${Array.from({ length: 12 }, (_, i) => { const a = i * Math.PI / 6; return `<circle cx="${68 + Math.cos(a) * 27}" cy="${54 + Math.sin(a) * 27}" r="3.2"/>`; }).join('')}</g>

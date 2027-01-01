@@ -542,6 +542,106 @@ def run_mobile_touch_usability(pw, chromium_browser):
                 pass
 
 
+def run_favorites_flow(browser):
+    context = browser.new_context(viewport={"width": 1440, "height": 900}, locale="de-DE", permissions=["clipboard-read", "clipboard-write"])
+    context.route("**/*", combined_router)
+    page = context.new_page()
+    errors = attach_error_collectors(page)
+    out_dir = "/tmp/worldeco-screenshots"
+    try:
+        page.goto(BASE_URL, wait_until="domcontentloaded")
+        page.wait_for_selector("#auth-local", timeout=10000)
+        page.locator("#auth-local").click()
+        page.wait_for_selector(".daily-box [data-daily-system='china']", timeout=8000)
+        assert page.locator("#start-own-duel-btn").count() == 1
+
+        # Daily Challenge China start
+        page.locator("[data-daily-system='china']").click()
+        page.wait_for_function("window.worldeco.started === true && window.worldeco.game.challenge?.mode === 'daily'")
+        ch = page.evaluate("window.worldeco.game.challenge")
+        assert isinstance(ch.get("seed"), int) and len(ch.get("key", "")) == 10
+        assert page.evaluate("window.worldeco.game.options.dynamicEvents") is True
+
+        # Factions card + promise accept + sound toggle
+        page.locator("#factions-card").click()
+        page.wait_for_selector(".faction-detail-card")
+        assert page.locator(".faction-detail-card").count() == 5
+        page.screenshot(path=f"{out_dir}/feature-factions-modal-1440.png")
+        assert page.locator("[data-accept-promise]").count() > 0
+        page.locator("[data-accept-promise]").first.click()
+        page.wait_for_timeout(200)
+        assert page.evaluate("window.worldeco.game.promises.length") == 1
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(150)
+        page.locator("#sound-btn").click()
+        page.locator("#sound-btn").click()
+
+        # Election year campaign action on year 6 (reveal via draft step render)
+        page.evaluate("""() => {
+          const g = window.worldeco.game;
+          g.round = 6; g.completedRounds = 5; g.ap = 14;
+          g.allocations = { 0: 0, 1: 0, 3: 0, 4: 0 };
+          g.values = [18, 13, 8, 18, 18, 13, 21, 12];
+        }""")
+        page.evaluate("window.worldeco.openFactionsModal(); window.worldeco.openFactionsModal")
+        # Force renderDynamic via keyboard 'h' help modal open/close or simulate call via API advisor? Use public method on button after closing modal
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(150)
+        # Open countries intro triggers renderAll? No; use window.worldeco.simulate? Simulate would advance round. Trigger range input event on Sanierung:
+        page.evaluate("""() => {
+          const r = document.querySelector('[data-lever-range="0"]');
+          r.value = '2'; r.dispatchEvent(new Event('input', { bubbles: true }));
+          r.value = '0'; r.dispatchEvent(new Event('input', { bubbles: true }));
+        }""")
+        page.wait_for_selector("#election-box:not([hidden]) .election-live-card")
+        assert page.locator("#election-box [data-campaign]").count() == 3
+        page.screenshot(path=f"{out_dir}/feature-election-box-1440.png")
+        page.locator("#election-box [data-campaign]:not([disabled])").first.click()
+        page.wait_for_timeout(200)
+        assert page.evaluate("window.worldeco.game.lastCampaignRound") == 6
+        assert page.evaluate("window.worldeco.game.electionBonus") > 0
+
+        # Own duel run finishing round 12 -> certificate contains invite link; friend opens URL and starts duel
+        page.evaluate("window.worldeco.startDuelRun()")
+        page.wait_for_timeout(200)
+        assert page.evaluate("window.worldeco.game.challenge?.mode") == "duel"
+        page.evaluate("""() => {
+          const g = window.worldeco.game;
+          g.completedRounds = 11; g.round = 12;
+          g.values = [20, 13, 12, 18, 19, 13, 21, 18];
+          g.pendingEvent = null; g.options.elections = false;
+          const r = document.querySelector('[data-lever-range="0"]');
+          r.value = '0'; r.dispatchEvent(new Event('input', { bubbles: true }));
+        }""")
+        page.locator("#simulate-btn").click()
+        page.evaluate("() => { const b = document.querySelector('#skip-sim-btn'); if (b && !b.disabled) b.click(); }")
+        page.wait_for_function("window.worldeco.game.completedRounds === 12", timeout=20000)
+        page.wait_for_selector(".duel-result-panel .duel-link-row input", timeout=10000)
+        link = page.locator(".duel-result-panel .duel-link-row input").input_value()
+        assert "?duell=" in link
+        page.screenshot(path=f"{out_dir}/feature-duel-invite-1440.png")
+        # Click copy button (must not throw)
+        page.locator("[data-copy-duel-link]").click()
+        page.wait_for_timeout(150)
+
+        # Friend opens the duel link and starts via intro banner
+        page.goto(link, wait_until="domcontentloaded")
+        page.wait_for_selector(".intro-modal, #auth-local", timeout=10000)
+        if page.locator("#auth-local").count() and page.locator("#auth-local").is_visible():
+            page.locator("#auth-local").click()
+        page.wait_for_selector("#start-duel-from-link-btn", timeout=8000)
+        page.screenshot(path=f"{out_dir}/feature-duel-invite-intro-1440.png")
+        page.locator("#start-duel-from-link-btn").click()
+        page.wait_for_function("window.worldeco.game.challenge?.mode === 'duel' && !!window.worldeco.game.challenge?.opponent", timeout=8000)
+        assert page.evaluate("window.worldeco.game.challenge.seed") == page.evaluate("window.worldeco.game.challenge.opponent.s")
+
+        unexpected = [e for e in errors if "status of 401" not in e and "Unauthorized" not in e]
+        assert not unexpected, f"Favorites flow browser errors: {unexpected}"
+        print("[OK] Favoriten-Flow: Daily-Challenge, Fraktionen & Versprechen, Wahlbanner & Wahlkampf, Duell-Link-Roundtrip & Sound ohne Fehler")
+    finally:
+        context.close()
+
+
 def wait_for_server(proc, timeout_s=30):
     deadline = time.time() + timeout_s
     while time.time() < deadline:
@@ -581,6 +681,7 @@ def main():
                 run_login_and_reload(browser)
                 run_mobile_layout(p, browser)
                 run_mobile_touch_usability(p, browser)
+                run_favorites_flow(browser)
             finally:
                 browser.close()
         print("ALLE BROWSER-SMOKE-TESTS ERFOLGREICH.")
