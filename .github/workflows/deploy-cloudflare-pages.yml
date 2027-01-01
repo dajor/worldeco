@@ -31,7 +31,7 @@ jobs:
       - self-hosted
       - macOS
       - local-mac
-    timeout-minutes: 22
+    timeout-minutes: 35
     permissions:
       contents: write
     steps:
@@ -148,8 +148,9 @@ jobs:
           git commit -m "chore(release): v${RELEASE_VERSION} [skip ci]"
           git tag -a "v${RELEASE_VERSION}" -m "worleco v${RELEASE_VERSION}"
 
-      - name: Deploy worldeco leaderboard API Worker and wait for health
-        timeout-minutes: 6
+      - name: Deploy worldeco leaderboard API Worker only if changed and verify health
+        id: worker
+        timeout-minutes: 9
         shell: bash
         env:
           CI: "true"
@@ -157,29 +158,36 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          for attempt in 1 2 3; do
-            if npx -y wrangler@4.177.0 deploy --config wrangler.api.jsonc; then
-              break
-            fi
-            if [ "$attempt" = "3" ]; then
-              echo "Worker deploy failed after 3 attempts" >&2
-              exit 1
-            fi
-            echo "Worker deploy attempt $attempt failed (connectivity?) – retrying in 12s" >&2
-            sleep 12
-          done
-          for _ in $(seq 1 24); do
-            if curl -sSf --connect-timeout 8 --max-time 15 https://worldeco.danieljordan.de/api/health | grep -q '"ok":true'; then
-              echo "Leaderboard API route is live at https://worldeco.danieljordan.de/api/health"
+          TIMEOUT_BIN="$(command -v timeout || echo /opt/homebrew/bin/timeout)"
+          LAST_REL="$(git log -1 --format=%H --grep='chore(release):' HEAD~1 || true)"
+          if [ -n "$LAST_REL" ] && git diff --quiet "$LAST_REL" HEAD -- worker/ wrangler.api.jsonc; then
+            echo "Worker sources unchanged since ${LAST_REL} – skipping Cloudflare Worker upload."
+          else
+            echo "Worker sources changed or no baseline found – deploying worker."
+            for attempt in 1 2 3; do
+              if "$TIMEOUT_BIN" 150 npx -y wrangler@4.177.0 deploy --config wrangler.api.jsonc; then
+                break
+              fi
+              if [ "$attempt" = "3" ]; then
+                echo "Worker deploy failed after 3 attempts" >&2
+                exit 1
+              fi
+              echo "Worker deploy attempt $attempt failed – retrying in 12s" >&2
+              sleep 12
+            done
+          fi
+          for _ in $(seq 1 18); do
+            if curl -sSf --connect-timeout 6 --max-time 12 https://worldeco.danieljordan.de/api/health | grep -q '"ok":true'; then
+              echo "Leaderboard API healthy at https://worldeco.danieljordan.de/api/health"
               exit 0
             fi
-            sleep 5
+            sleep 4
           done
           echo "Leaderboard API health check failed" >&2
           exit 1
 
       - name: Deploy to Cloudflare Pages
-        timeout-minutes: 6
+        timeout-minutes: 12
         shell: bash
         env:
           CI: "true"
@@ -188,9 +196,10 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
+          TIMEOUT_BIN="$(command -v timeout || echo /opt/homebrew/bin/timeout)"
           RELEASE_SHA="$(git rev-parse HEAD)"
           for attempt in 1 2 3; do
-            if npx -y wrangler@4.177.0 pages deploy dist --project-name worleco --branch main --commit-hash "$RELEASE_SHA" --commit-message "worldeco v${RELEASE_VERSION}"; then
+            if "$TIMEOUT_BIN" 180 npx -y wrangler@4.177.0 pages deploy dist --project-name worleco --branch main --commit-hash "$RELEASE_SHA" --commit-message "worldeco v${RELEASE_VERSION}"; then
               break
             fi
             if [ "$attempt" = "3" ]; then
