@@ -1,3 +1,8 @@
+import {
+  createInitialFactions, computeFactionDeltas, applyFactionApproval, factionPoliticalPressure,
+  evaluatePromisesAtRoundEnd, resolveElectionAtRoundEnd, electionEndReason
+} from './factionsPolitics.js';
+
 export const DIRECT_VARS = [0, 1, 4, 3];
 export const MAX_ROUNDS = 12;
 
@@ -492,12 +497,23 @@ export function createInitialState(countryId = 'kybernetien', options = {}) {
     history: [{ round: 0, values: [...values], ap: startAP, nextAP: startAP, allocations: { 0: 0, 1: 0, 3: 0, 4: 0 } }],
     balanceScore: 0,
     totalScore: 0,
+    factions: createInitialFactions(country.id, system.id),
+    factionDeltas: { industry: 0, environment: 0, labor: 0, families: 0, state: 0 },
+    promises: [],
+    promiseHistory: [],
+    lastPromiseResults: [],
+    electionBonus: 0,
+    electionHistory: [],
+    lastCampaignRound: 0,
+    lastElectionResult: null,
+    endKind: null,
     options: {
       dynamicEvents: options.dynamicEvents !== false,
       coupRisk: options.coupRisk !== false,
-      tutorial: options.tutorial !== false
+      tutorial: options.tutorial !== false,
+      elections: options.elections !== false
     },
-    rngState: ((country.seed ^ (system.id.length * 2654435761)) >>> 0) || 12345
+    rngState: (Number.isFinite(Number(options.seed)) ? (Number(options.seed) >>> 0) : ((country.seed ^ (system.id.length * 2654435761)) >>> 0)) || 12345
   };
 }
 
@@ -568,6 +584,11 @@ export function simulateRound(inputState, allocationsInput) {
   state.consensusQueue = Array.isArray(state.consensusQueue) ? state.consensusQueue : [];
   state.cooldowns = state.cooldowns || {};
   state.debt = Number(state.debt || 0);
+  state.factions = state.factions || createInitialFactions(state.countryId, state.systemId);
+  state.promises = Array.isArray(state.promises) ? state.promises : [];
+  state.lastPromiseResults = [];
+  state.lastElectionResult = null;
+  state.endKind = null;
   const allocations = {};
   let budgetLeft = state.ap;
   for (const key of DIRECT_VARS) {
@@ -653,6 +674,13 @@ export function simulateRound(inputState, allocationsInput) {
     if (modifier.remaining > 0) keptModifiers.push(modifier);
   }
   state.modifiers = keptModifiers;
+
+  const facPressure = factionPoliticalPressure(state.factions);
+  if (facPressure !== 0) {
+    const prevPol = v[7];
+    v[7] = clamp(v[7] + facPressure, VARIABLES[7].min, VARIABLES[7].max);
+    if (v[7] !== prevPol) trace.push({ order: -3, type: 'faction', from: 7, to: 7, delta: v[7] - prevPol, before: prevPol, after: v[7], label: 'Zustimmung der Interessengruppen' });
+  }
 
   const pushStep = (linkNr, from, to, amount, label, type = 'causal') => {
     let scaled = amount;
@@ -742,6 +770,22 @@ export function simulateRound(inputState, allocationsInput) {
   }
   for (const key of Object.keys(state.cooldowns)) state.cooldowns[key] = Math.max(0, Number(state.cooldowns[key]) - 1);
 
+  state.completedRounds = state.round;
+  const facDeltas = computeFactionDeltas(before, v, state.lastConsensus?.now || allocations);
+  state.factions = applyFactionApproval(state.factions, facDeltas);
+  state.factionDeltas = facDeltas;
+  state.factions = evaluatePromisesAtRoundEnd(state, v, state.factions, trace, clamp);
+
+  const election = state.options.elections === false ? { resolved: false } : resolveElectionAtRoundEnd(state, v);
+  let electionWonAtEnd = null;
+  if (election.resolved) {
+    const prevPol = v[7];
+    if (election.won) v[7] = clamp(v[7] + 2, VARIABLES[7].min, VARIABLES[7].max);
+    trace.push({ order: -5, type: 'election', from: 7, to: 7, delta: v[7] - prevPol, before: prevPol, after: v[7], label: election.kind === 'plenum' ? (election.won ? `Parteitag bestätigt Kurs (${election.support} %)` : `Parteitag verweigert Vertrauen (${election.support} %)`) : (election.won ? `Wahlsieg bestätigt Regierung (${election.support} %)` : `Wahl verloren (${election.support} %)`) });
+    state.lastElectionResult = election;
+    electionWonAtEnd = election.won;
+  }
+
   const spent = spentAP(allocations);
   const budget = computeBudget(state, v, spent);
   const apBefore = state.ap;
@@ -752,7 +796,6 @@ export function simulateRound(inputState, allocationsInput) {
   state.lastTrace = trace;
   state.lastDeltas = v.map((value, i) => value - before[i]);
   state.budgetBreakdown = budget.items;
-  state.completedRounds = state.round;
 
   const avgQuality = v.reduce((sum, value, i) => sum + qualityOf(i, value), 0) / 8;
   const volatility = state.lastDeltas.reduce((sum, d) => sum + Math.abs(d), 0);
@@ -778,12 +821,22 @@ export function simulateRound(inputState, allocationsInput) {
     state.status = 'collapse';
     state.endVariable = v[4] <= 0 ? 4 : v[2] >= 29 ? 2 : 6;
     state.endReason = `Der Bereich „${VARIABLES[state.endVariable].name}“ hat seine Belastbarkeitsgrenze erreicht. Der Verwaltungsstaat verliert die Kontrolle über das System.`;
+  } else if (electionWonAtEnd === false && state.completedRounds < state.maxRounds && state.options.coupRisk) {
+    state.status = 'coup';
+    state.endKind = 'election';
+    state.endReason = electionEndReason(system.id, state.completedRounds, state.lastElectionResult.support, false, state.maxRounds);
+    state.endVariable = 7;
   } else if (state.paradiseStreak >= 2 && state.completedRounds >= 4 && !state.paradiseAcknowledged) {
     state.status = 'paradise';
     state.endReason = 'Alle acht Lebensbereiche befinden sich gleichzeitig im Zielbereich und stabilisieren sich gegenseitig.';
   } else if (state.completedRounds >= state.maxRounds) {
     state.status = 'finished';
-    state.endReason = ideal ? 'Zwölf Jahre Regierungszeit: Das Land erreicht am Ende den kybernetischen Zielzustand.' : 'Zwölf Jahre Regierungszeit abgeschlossen. Ihre Bilanz zeigt, wie stabil Ihr Kurs über die gesamte Amtszeit blieb.';
+    if (state.lastElectionResult) {
+      state.endKind = 'election';
+      state.endReason = electionEndReason(system.id, state.completedRounds, state.lastElectionResult.support, state.lastElectionResult.won, state.maxRounds) + (ideal ? ' Das Land erreicht zudem den kybernetischen Zielzustand.' : '');
+    } else {
+      state.endReason = ideal ? 'Zwölf Jahre Regierungszeit: Das Land erreicht am Ende den kybernetischen Zielzustand.' : 'Zwölf Jahre Regierungszeit abgeschlossen. Ihre Bilanz zeigt, wie stabil Ihr Kurs über die gesamte Amtszeit blieb.';
+    }
   } else {
     state.status = 'running';
     state.round += 1;
@@ -1072,6 +1125,7 @@ export function applyEventChoice(state, choiceIndex) {
     }
   }
   if (choice.apDelta) next.ap = Math.max(0, next.ap + choice.apDelta);
+  if (event.id === 'hitzesommer') next.heatwaveUntilRound = next.round + 1;
   if (choice.debtDelta) {
     const system = getPoliticalSystem(next.systemId);
     next.debt = Math.max(0, Math.min(system.maxDebt || 50, (next.debt || 0) + choice.debtDelta));
