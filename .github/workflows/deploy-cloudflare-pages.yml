@@ -35,12 +35,40 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Check out repository and tags
-        timeout-minutes: 4
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: true
+      - name: Check out main and tags resiliently (HTTP/1.1)
+        timeout-minutes: 5
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ ! -d .git ]; then
+            git init
+            git remote add origin https://github.com/dajor/worldeco.git
+          fi
+          git remote set-url origin https://github.com/dajor/worldeco.git
+          git config --local gc.auto 0
+          git config --local --unset-all http.https://github.com/.extraheader || true
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: bearer ${CHECKOUT_TOKEN}"
+          ok=0
+          for attempt in 1 2 3 4 5 6; do
+            echo "Fetch attempt $attempt via HTTP/1.1"
+            if git -c http.version=HTTP/1.1 -c protocol.version=1 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=15 \
+              fetch --prune --no-recurse-submodules --depth=80 \
+              origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/v*:refs/tags/v*'; then
+              ok=1
+              break
+            fi
+            echo "Fetch attempt $attempt failed – waiting 10s" >&2
+            sleep 10
+          done
+          if [ "$ok" != "1" ]; then
+            echo "Could not fetch origin/main after 6 attempts" >&2
+            exit 1
+          fi
+          git checkout -B main origin/main
+          git reset --hard origin/main
+          git rev-parse HEAD
 
       - name: Prepare local Node toolchain
         timeout-minutes: 2
@@ -55,15 +83,6 @@ jobs:
           export PATH="$NODE_BIN:$PATH"
           node --version
           npm --version
-
-      - name: Sync latest main and existing release tags
-        timeout-minutes: 3
-        shell: bash
-        run: |
-          set -euo pipefail
-          git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch origin main --tags
-          git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch --prune origin '+refs/tags/*:refs/tags/*'
-          git checkout -B main origin/main
 
       - name: Install dependencies
         timeout-minutes: 5
@@ -209,12 +228,12 @@ jobs:
         run: |
           set -euo pipefail
           push_with_retry() {
-            for attempt in 1 2; do
-              if git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 push origin "$@"; then
+            for attempt in 1 2 3 4 5; do
+              if git -c http.version=HTTP/1.1 -c protocol.version=1 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 push origin "$@"; then
                 return 0
               fi
-              echo "git push attempt $attempt failed – retrying in 4s" >&2
-              sleep 4
+              echo "git push attempt $attempt failed – retrying in 10s" >&2
+              sleep 10
             done
             return 1
           }
