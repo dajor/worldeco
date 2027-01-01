@@ -9,8 +9,12 @@ import {
   continueAfterParadise, evaluateBalance, qualityOf, toneForValue, normalizeValue,
   getZone, spentAP, isIdealState, clamp,
   POLITICAL_SYSTEMS, SPECIAL_ACTIONS, CHINA_PLAN_FOCUSES,
-  getPoliticalSystem, getConsensusSplit, borrowAP, repayDebt, applySpecialAction, freeAP
+  getPoliticalSystem, getConsensusSplit, borrowAP, repayDebt, applySpecialAction, freeAP,
+  applyAdvisorRecommendation, compactForecastState
 } from './simulation.js';
+import { explainRound, topChainsForArea, relatedLinksForArea } from './attribution.js';
+import { SCENARIOS, getScenario, createScenarioStats, recordScenarioRound, recordScenarioSpecial, evaluateScenario } from './scenarios.js';
+import { eventRiskPreview } from './riskPreview.js';
 import { EcoWorld } from './world.js';
 import { ZONE_SHAPES } from './worldData.js';
 import { NetworkView, curveChartSvg } from './network.js';
@@ -21,6 +25,7 @@ import { countryArt, eventArt, coupArt, laurelSeal, systemArt } from './illustra
 const SAVE_KEY = 'worleco.save.v1';
 const LEGACY_SAVE_KEY = 'ecopolis.save.v1';
 const SOUND_KEY = 'worleco.sound.v1';
+const RISK_PREVIEW_KEY = 'worleco.riskPreview.v1';
 const TONE_HEX = { good: '#2f8f68', ok: '#6a9b53', mid: '#c99a32', warn: '#d57335', bad: '#c94b3c' };
 const LEVER_ORDER = [0, 1, 4, 3];
 const INDIRECT_ORDER = [2, 7, 6, 5];
@@ -41,6 +46,15 @@ let buildingCardTarget = null;
 let authUi = null;
 let leaderboardUi = null;
 let hallDetailStep = 0;
+let advisorWorker = null;
+let advisorWorkerFailed = false;
+let advisorReqSeq = 0;
+let advisorModalToken = 0;
+const advisorPending = new Map();
+let cinemaMode = false;
+let replayTimer = null;
+let replayActive = false;
+let replayIndex = 0;
 
 class SoundEngine {
   constructor() {
@@ -98,14 +112,26 @@ function validSave(obj) {
     obj.values.every(n => typeof n === 'number' && Number.isFinite(n)) && typeof obj.ap === 'number' && typeof obj.round === 'number';
 }
 
+function activeAuthScope() {
+  return authUi?.auth?.storageScope?.() || 'local';
+}
+
+function storageKeyForScope(scope) {
+  const clean = scope || 'local';
+  return clean === 'local' ? SAVE_KEY : `${SAVE_KEY}.${clean}`;
+}
+
 function saveStorageKey() {
-  const scope = authUi?.auth?.storageScope?.() || 'local';
-  return scope === 'local' ? SAVE_KEY : `${SAVE_KEY}.${scope}`;
+  return storageKeyForScope(game?.saveScope || 'local');
 }
 
 function readSavedGame() {
+  return readSavedGameForScope(activeAuthScope());
+}
+
+function readSavedGameForScope(scope) {
   try {
-    const key = saveStorageKey();
+    const key = storageKeyForScope(scope);
     const raw = localStorage.getItem(key) || (key === SAVE_KEY ? localStorage.getItem(LEGACY_SAVE_KEY) : null);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
@@ -115,7 +141,12 @@ function readSavedGame() {
 
 function saveGame() {
   if (!started) return;
+  if (!game.saveScope) game.saveScope = 'local';
   try { localStorage.setItem(saveStorageKey(), JSON.stringify(game)); } catch { /* storage optional */ }
+}
+
+function makeRunId() {
+  try { return crypto.randomUUID(); } catch { return `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`; }
 }
 
 function normalizeLoadedGame(raw) {
@@ -134,6 +165,11 @@ function normalizeLoadedGame(raw) {
   merged.history = Array.isArray(raw.history) && raw.history.length ? raw.history : base.history;
   merged.eventLog = Array.isArray(raw.eventLog) ? raw.eventLog : [];
   merged.lastDeltas = Array.isArray(raw.lastDeltas) && raw.lastDeltas.length === 8 ? raw.lastDeltas : [0,0,0,0,0,0,0,0];
+  merged.saveScope = typeof raw.saveScope === 'string' ? raw.saveScope : (raw.ownerId ? `user_${raw.ownerId}` : activeAuthScope());
+  merged.ownerId = merged.saveScope.startsWith('user_') ? merged.saveScope.slice(5) : null;
+  merged.runId = typeof raw.runId === 'string' ? raw.runId : makeRunId();
+  merged.scenarioId = typeof raw.scenarioId === 'string' && getScenario(raw.scenarioId) ? raw.scenarioId : null;
+  merged.scenarioStats = { ...createScenarioStats(), ...(raw.scenarioStats || {}) };
   return merged;
 }
 
@@ -178,6 +214,7 @@ const networkView = new NetworkView($('#network-view'), {
 });
 
 function computeInsets() {
+  if (cinemaMode) return { left: 0, right: 0, top: 20, bottom: 70 };
   if (!started) return { left: 0, right: 0, top: 0, bottom: 0 };
   const w = window.innerWidth;
   if (w <= 820) {
@@ -212,6 +249,13 @@ function buildStaticHud() {
   for (const idx of INDIRECT_ORDER) html += areaRowHtml(idx, false);
   areaRoot.innerHTML = html;
   areaRoot.addEventListener('click', ev => {
+    const why = ev.target.closest('[data-why-badge]');
+    if (why) {
+      ev.stopPropagation();
+      if (simulating) return;
+      openAreaModal(Number(why.dataset.whyBadge), true);
+      return;
+    }
     const row = ev.target.closest('[data-area-row]');
     if (!row || simulating) return;
     const idx = Number(row.dataset.areaRow);
@@ -285,7 +329,7 @@ function areaRowHtml(idx, direct) {
     <div class="area-row-top">
       <span class="area-icon" data-role="icon" style="color:${v.color};background:${v.color}18">${icon(VAR_ICONS[idx], 15)}</span>
       <span class="area-name">${v.name}${direct ? '<i class="direct-mini-dot" title="Direkt steuerbar"></i>' : ''}</span>
-      <span class="area-state"><b data-role="val">${v.name}</b><em data-role="delta"></em></span>
+      <span class="area-state"><b data-role="val">${v.name}</b><em data-role="delta"></em><span class="why-badge" data-why-badge="${idx}" role="button" tabindex="-1" title="Warum hat sich dieser Wert verändert?">?</span></span>
     </div>
     <div class="area-row-bottom">
       <div class="area-mini-track"><div class="area-mini-fill" data-role="fill"></div><div class="area-mini-alloc" data-role="ghost"></div></div>
@@ -405,6 +449,7 @@ function renderDynamic() {
   const activeMods = game.modifiers || [];
   $('#delayed-box').innerHTML = `<button type="button" class="delayed-summary-btn" id="open-delayed-btn"><span><b>${delayed.length} verzögerte Nachwirkungen</b> · ${activeMods.length} laufende Programme</span>${icon('chevron', 15)}</button>`;
   $('#open-delayed-btn').addEventListener('click', openDelayedModal);
+  renderScenarioBar();
 
   $('#simulate-btn').disabled = simulating;
   $('#simulate-btn').innerHTML = game.pendingEvent ? `Erst Ereignis entscheiden ${icon('alert', 17)}` : running ? `Haushalt verabschieden ${icon('arrow', 17)}` : `Ergebnis & Urkunde ansehen ${icon('chart', 16)}`;
@@ -505,6 +550,7 @@ function setMobileSheet(open) {
 }
 
 function openModal(html, options = {}) {
+  if (replayActive) stopReplay();
   closeModal(false);
   modalRoot.innerHTML = `<div class="modal-backdrop"><div class="modal ${options.className || ''}" role="dialog" aria-modal="true">${html}</div></div>`;
   const backdrop = modalRoot.querySelector('.modal-backdrop');
@@ -589,6 +635,8 @@ function openIntro(fromGame = false) {
       <div class="system-choice-grid">${['usa', 'china', 'eu'].map(systemChoiceCardHtml).join('')}</div>
       <div class="classic-mode-bar"><span><b>worldeco Klassik</b> mit Original-Regeln – in Kybernetien, Kybinnien oder Kyborien.</span><button type="button" class="btn ghost tiny" id="toggle-classic-btn">Klassik anzeigen</button></div>
       <div class="country-choice-grid classic-choice-grid" id="classic-grid" hidden>${classicCards}</div>
+      <div class="classic-mode-bar"><span><b>Szenario-Aufträge</b> – drei kurze Herausforderungen mit messbarem Ziel</span><button type="button" class="btn ghost tiny" id="toggle-scenarios-btn">Szenarien anzeigen</button></div>
+      <div class="scenario-picker-grid" id="scenario-grid" hidden>${SCENARIOS.map(s => `<article class="scenario-card"><span class="eyebrow">${s.tag}</span><h4>${s.name}</h4><p>${s.description}</p><p class="muted-copy" style="font-size:10.5px"><b>Ziel:</b> ${s.goalText}</p><button type="button" class="btn secondary tiny" data-start-scenario="${s.id}">Szenario starten ${icon('arrow', 13)}</button></article>`).join('')}</div>
     </div>
     <div class="intro-options">
       <div class="option-checks">
@@ -625,6 +673,22 @@ function openIntro(fromGame = false) {
         grid.hidden = !grid.hidden;
         ev.currentTarget.textContent = grid.hidden ? 'Klassik anzeigen' : 'Klassik ausblenden';
       });
+      modal.querySelector('#toggle-scenarios-btn')?.addEventListener('click', ev => {
+        const grid = modal.querySelector('#scenario-grid');
+        grid.hidden = !grid.hidden;
+        ev.currentTarget.textContent = grid.hidden ? 'Szenarien anzeigen' : 'Szenarien ausblenden';
+      });
+      modal.querySelectorAll('[data-start-scenario]').forEach(btn => btn.addEventListener('click', () => {
+        const s = getScenario(btn.dataset.startScenario);
+        if (!s) return;
+        startNewGame(s.countryId, {
+          systemId: s.systemId,
+          scenarioId: s.id,
+          dynamicEvents: modal.querySelector('#opt-events').checked,
+          coupRisk: modal.querySelector('#opt-coup').checked,
+          tutorial: false
+        });
+      }));
       const resumeBtn = modal.querySelector('[data-resume-saved]');
       if (resumeBtn) resumeBtn.addEventListener('click', () => {
         const raw = readSavedGame();
@@ -640,7 +704,14 @@ function startNewGame(countryId, options = game.options) {
   const opts = { ...options, systemId: options.systemId || game.systemId || 'klassik' };
   game = createInitialState(countryId, opts);
   const authState = authUi?.auth?.snapshot?.();
-  if (authState?.authenticated && authState.user) game.playerName = authState.user.displayName || authState.user.username;
+  game.saveScope = authState?.authenticated && authState.user?.id ? `user_${authState.user.id}` : 'local';
+  game.ownerId = game.saveScope === 'local' ? null : game.saveScope.slice(5);
+  game.runId = makeRunId();
+  game.scenarioId = options.scenarioId && getScenario(options.scenarioId) ? options.scenarioId : null;
+  game.scenarioStats = createScenarioStats();
+  if (authState?.authenticated && authState.user && game.saveScope !== 'local') game.playerName = authState.user.displayName || authState.user.username;
+  if (replayActive) stopReplay();
+  setCinemaMode(false);
   started = true;
   simulating = false;
   leftCollapsed = false; policyCollapsed = false;
@@ -675,6 +746,8 @@ function startNewGame(countryId, options = game.options) {
 function resumeSavedGame(raw) {
   game = normalizeLoadedGame(raw);
   started = true;
+  if (replayActive) stopReplay();
+  setCinemaMode(false);
   document.body.classList.remove('pre-game');
   $('#left-hud').classList.remove('collapsed', 'mobile-open');
   $('#policy-panel').classList.remove('collapsed');
@@ -697,7 +770,7 @@ function resumeSavedGame(raw) {
   else if (game.pendingEvent) openEventModal();
 }
 
-function openAreaModal(index) {
+function openAreaModal(index, focusWhy = false) {
   const v = VARIABLES[index];
   const value = game.values[index];
   const tone = toneForValue(index, value);
@@ -727,6 +800,7 @@ function openAreaModal(index) {
       </div>
       <div class="zone-scale">${bands}<div class="zone-scale-marker" style="left:${normalizeValue(index, value)}%"></div></div>
       <div class="zone-scale-labels"><span>${v.min}</span><span>Zielbereiche und Belastungszonen</span><span>${v.max}</span></div>
+      ${areaWhySectionHtml(index)}
       ${direct ? `<div class="area-modal-invest">
         <div><p>Direkt in diesem Haushalt geplant: <b>+${alloc === 0 ? '0' : ''}${alloc}</b></p><small class="muted-copy">${index === 1 ? 'Produktion darf auch zurückgebaut werden – Rückbau kostet ebenfalls AP.' : 'Ausbau kostet 1 Aktionspunkt je Stufe.'}</small></div>
         <div class="inline-actions">
@@ -757,11 +831,48 @@ function openAreaModal(index) {
       });
       modal.querySelector('#area-network-btn').addEventListener('click', () => {
         closeModal(false); setNetworkOpen(true);
+        networkView.highlightedLinks = null;
         networkView.selectedNode = index; networkView.selectedLink = null;
         networkView.render(game);
       });
+      modal.querySelector('#why-network-highlight')?.addEventListener('click', () => {
+        const links = relatedLinksForArea(game.lastTrace, index);
+        closeModal(false); setNetworkOpen(true);
+        networkView.selectedNode = null; networkView.selectedLink = null;
+        networkView.highlightedLinks = new Set(links);
+        networkView.render(game);
+      });
+      if (focusWhy) setTimeout(() => modal.querySelector('#area-why-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 40);
     }
   });
+}
+
+function fmtSigned(v) {
+  const n = Math.round(Number(v || 0) * 10) / 10;
+  return `${n > 0 ? '+' : ''}${fmt(n)}`;
+}
+
+function areaWhySectionHtml(index) {
+  const attr = game.lastAttribution?.perArea?.[index];
+  const chains = topChainsForArea(game.lastTrace, index, 5);
+  if (!attr) {
+    return `<div class="why-panel" id="area-why-section"><b>Warum hat sich ${VARIABLES[index].name} verändert?</b><p class="body-copy" style="margin-top:5px">Noch ist keine Haushaltsrunde abgeschlossen. Nach der ersten Runde zerlegen wir hier exakt, was dein Haushalt, alte Spätfolgen und die Systemeigendynamik jeweils beigetragen haben.</p></div>`;
+  }
+  const leverChips = attr.levers.map(l => `<span class="lever-share-chip">${l.name} <b>${fmtSigned(l.delta)}</b></span>`).join('') || '<span class="muted-copy">Kein nennenswerter Anteil der 4 Hebel.</span>';
+  return `<div class="why-panel" id="area-why-section">
+    <span class="eyebrow">WARUM? · EXAKTE ZERLEGUNG AUS RUNDE ${game.lastAttribution.round}</span>
+    <div class="why-metrics">
+      <div class="why-metric"><b style="color:#237454">${fmtSigned(attr.policy)}</b><span>Durch deinen Haushalt</span></div>
+      <div class="why-metric"><b style="color:#315f9e">${fmtSigned(attr.prior)}</b><span>Alte Spätfolgen / Programme</span></div>
+      <div class="why-metric"><b style="color:#8f6a1c">${fmtSigned(attr.system)}</b><span>Systemeigendynamik</span></div>
+    </div>
+    <p class="compact-note">Summe = Nettoveränderung <b>${fmtSigned(attr.total)}</b>. Synergien zwischen den Hebeln werden fair über Shapley-Werte aufgeteilt.</p>
+    <h4 class="inspector-subhead" style="margin-top:10px">Beitrag der 4 Hebel zu diesem Bereich</h4>
+    <div class="attribution-levers">${leverChips}</div>
+    <h4 class="inspector-subhead" style="margin-top:10px">Wichtigste einzelne Verrechnungsschritte</h4>
+    <div class="trace-list">${chains.length ? chains.map(t => `<div class="trace-item"><span><b>${t.type === 'invest' ? 'Direkter Haushalt' : t.type === 'delay' ? 'Spätfolge' : t.type === 'consensus' ? 'Konsens aus Vorjahr' : `Wirkweg ${t.order}`}</b> · ${t.label || VARIABLES[t.from].name}</span><b>${fmtSigned(t.delta)}</b></div>`).join('') : '<p class="body-copy">Keine Einzeländerung in dieser Runde.</p>'}</div>
+    <div class="inline-actions" style="margin-top:10px"><button type="button" class="btn secondary tiny" id="why-network-highlight">${icon('network', 14)} Verbundene Wirkwege im Netz zeigen</button></div>
+  </div>`;
 }
 
 function openDelayedModal() {
@@ -796,25 +907,93 @@ function setNetworkOpen(open) {
   }
 }
 
+function getAdvisorWorkerInstance() {
+  if (advisorWorkerFailed || typeof Worker === 'undefined') return null;
+  if (!advisorWorker) {
+    try {
+      advisorWorker = new Worker(new URL('./advisor.worker.js', import.meta.url), { type: 'module' });
+      advisorWorker.addEventListener('message', ev => {
+        const { id, ok, analysis, error } = ev.data || {};
+        const entry = advisorPending.get(id);
+        if (!entry) return;
+        advisorPending.delete(id);
+        clearTimeout(entry.timer);
+        if (ok) entry.resolve(analysis); else entry.reject(new Error(error || 'Beraterfehler'));
+      });
+      advisorWorker.addEventListener('error', () => {
+        advisorWorkerFailed = true;
+        for (const entry of advisorPending.values()) {
+          clearTimeout(entry.timer);
+          entry.reject(new Error('Berater-Worker nicht verfügbar'));
+        }
+        advisorPending.clear();
+        try { advisorWorker?.terminate(); } catch { /* ignore */ }
+        advisorWorker = null;
+      });
+    } catch {
+      advisorWorkerFailed = true;
+      return null;
+    }
+  }
+  return advisorWorker;
+}
+
+function requestAdvisorAnalysis(state, draft) {
+  const worker = getAdvisorWorkerInstance();
+  if (!worker) return Promise.resolve().then(() => getAdvisorAnalysis(state, draft));
+  const id = ++advisorReqSeq;
+  const payload = compactForecastState(state);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      advisorPending.delete(id);
+      reject(new Error('Berater-Zeitüberschreitung'));
+    }, 2500);
+    advisorPending.set(id, { resolve, reject, timer });
+    try { worker.postMessage({ id, type: 'advise', state: payload, draft }); }
+    catch (e) { clearTimeout(timer); advisorPending.delete(id); reject(e); }
+  });
+}
+
 function openAdvisorModal() {
   if (simulating) return;
-  const analysis = getAdvisorAnalysis(game, game.allocations);
-  const forecast = getThreeYearForecast(game, analysis.allocation);
-  const baseline = getThreeYearForecast(game, { 0: 0, 1: 0, 3: 0, 4: 0 });
+  if (!started) { toast('Starte zuerst eine Amtszeit, dann rechnet der KI-Berater für dein Land.', 'warn'); return; }
+  const reqToken = ++advisorModalToken;
+  openModal(`${closeButton()}<div class="modal-body">
+    <div class="modal-header"><span class="eyebrow">KYBERNETISCHE SYSTEMBERATUNG · HINTERGRUND-WORKER</span><h2>Der KI-Berater denkt in Ketten</h2>
+    <p class="modal-lead">Das Beratungsmodell rechnet im Hintergrund über hundert Strategien und Sonderaktionen über drei simulierte Jahre – die Landkarte bleibt dabei flüssig.</p></div>
+    <div class="lb-loading" id="advisor-loading" style="padding:34px 10px"><span class="sim-spinner"></span><p>Systemketten und Sonderaktionen werden durchsimuliert …</p></div>
+  </div>`, { className: 'advisor-modal', type: 'advisor' });
+
+  const finish = (analysis) => {
+    if (reqToken !== advisorModalToken || activeModal?.type !== 'advisor') return;
+    renderAdvisorResultModal(analysis);
+  };
+  const fail = () => {
+    try { finish(getAdvisorAnalysis(game, game.allocations)); } catch { if (activeModal?.type === 'advisor') closeModal(true); }
+  };
+  requestAdvisorAnalysis(game, game.allocations).then(finish).catch(fail);
+}
+
+function renderAdvisorResultModal(analysis) {
+  const forecast = analysis.forecast || getThreeYearForecast(game, analysis.allocation);
+  const baseline = analysis.baselineForecast || getThreeYearForecast(game, { 0: 0, 1: 0, 3: 0, 4: 0 });
   const planChips = LEVER_ORDER.map(idx => `<span class="advisor-plan-chip">${VARIABLES[idx].name} ${analysis.allocation[idx] > 0 ? '+' : ''}${analysis.allocation[idx]}</span>`).join('');
-  const systemNote = game.systemId === 'usa' ? 'Der Plan nutzt keine Schulden. Zusätzliche AP aus der USA-Kreditlinie kannst du im Systemfeld dazunehmen.' : game.systemId === 'china' ? 'Die Prognose rechnet die chinesischen Planerträge bereits ein. Fünfjahresplan und Sofortbau kommen als extra Beschluss darüber.' : game.systemId === 'eu' ? 'Die Konsensverschiebung ist in der Prognose eingerechnet. Für schnelle Gegensteuerung gibt es das Schnellverfahren in den Systemaktionen.' : '';
+  const specialChip = analysis.special ? `<span class="advisor-plan-chip" style="background:#f3d28b;color:#4a3310">Sofort-Beschluss: ${analysis.special.label}</span>` : '';
+  const systemNote = analysis.special
+    ? `Diese Empfehlung enthält den Sonderbeschluss „${analysis.special.label}“${analysis.special.repay ? ' sowie Schuldentilgung' : ''}. Beim Übernehmen wird er sofort beschlossen und die restlichen AP im Haushaltsentwurf verplant.`
+    : game.systemId === 'usa' ? 'Der Plan kommt ohne neue Kreditaufnahme aus und berücksichtigt Schuldenzinsen in der Mehrjahresbilanz.' : game.systemId === 'china' ? 'Die Prognose rechnet chinesische Planerträge und bei Bedarf einen passenden Fünfjahresplan ein.' : game.systemId === 'eu' ? 'Die Konsensverschiebung ist in der Prognose eingerechnet.' : '';
   const tableRows = [0, 1, 2, 3].map((step) => {
     const f = forecast[step], b = baseline[step];
     return `<tr><td>${step === 0 ? 'Heute' : `In ${step} ${step === 1 ? 'Jahr' : 'Jahren'}`}</td><td>${f.values[2]} <small>(${b.values[2]})</small></td><td>${f.values[4]} <small>(${b.values[4]})</small></td><td>${f.values[7]} <small>(${b.values[7]})</small></td><td>${f.values[1]} <small>(${b.values[1]})</small></td><td><b>${f.ap}</b></td></tr>`;
   }).join('');
 
   openModal(`${closeButton()}<div class="modal-body">
-    <div class="modal-header"><span class="eyebrow">KYBERNETISCHE SYSTEMBERATUNG · LOKAL BERECHNET</span><h2>Der KI-Berater denkt in Ketten</h2>
-    <p class="modal-lead">Das Beratungsmodell testet über 90 Einsatzvarianten über drei simulierte Jahre – inklusive Eigendynamik, Zeitverzögerungen, Politikvertrauen und Budgetbildung. Es braucht keine externe KI-Schnittstelle.</p></div>
+    <div class="modal-header"><span class="eyebrow">KYBERNETISCHE SYSTEMBERATUNG · SYSTEMBEWUSST</span><h2>Der KI-Berater denkt in Ketten</h2>
+    <p class="modal-lead">Das Beratungsmodell testet Basisvarianten und passende Sonderaktionen deines politischen Systems über drei simulierte Jahre – im Web Worker ohne Blockieren der Oberfläche.</p></div>
     <div class="advisor-plan-card">
       <span class="eyebrow light">EMPFOHLENE STRATEGIE FÜR RUNDE ${game.round}</span>
       <h3>${analysis.title}</h3>
-      <div class="advisor-plan-list">${planChips}</div>
+      <div class="advisor-plan-list">${specialChip}${planChips}</div>
       <p>${analysis.rationale}</p>
       ${systemNote ? `<p style="color:#f5d38e;margin-top:7px">${systemNote}</p>` : ''}
     </div>
@@ -824,33 +1003,27 @@ function openAdvisorModal() {
   </div><div class="modal-footer">
     <button type="button" class="btn ghost" data-close-modal>Später entscheiden</button>
     <span class="spacer"></span>
-    <button type="button" class="btn primary" id="apply-advisor-btn">${icon('sparkle', 16)} In den Haushaltsentwurf laden</button>
+    <button type="button" class="btn primary" id="apply-advisor-btn">${icon('sparkle', 16)} ${analysis.special ? 'Sonderbeschluss + Entwurf übernehmen' : 'In den Haushaltsentwurf laden'}</button>
   </div>`, {
+    className: 'advisor-modal', type: 'advisor',
     onMount(modal) {
       modal.querySelector('#apply-advisor-btn').addEventListener('click', () => {
-        game = clearAllocations(game);
-        for (const key of DIRECT_VARS) {
-          const target = analysis.allocation[key] || 0;
-          let guard = 0;
-          while (game.allocations[key] !== target && guard++ < 40) {
-            const next = adjustAllocation(game, key, Math.sign(target - game.allocations[key]));
-            if (next === game) break;
-            game = next;
-          }
-        }
+        const specialUsed = Boolean(analysis.special);
+        const next = applyAdvisorRecommendation(game, analysis);
+        game = next;
         closeModal(false);
         world.setState(game, game.allocations);
         renderAll();
         saveGame();
         for (const key of DIRECT_VARS) {
-          if (analysis.allocation[key]) {
+          if (analysis.allocation[key] || (specialUsed && game.lastSystemAction?.applied?.some(a => a.target === key && a.delta))) {
             const card = document.querySelector(`[data-lever-card="${key}"]`);
-            card.classList.add('flash-highlight');
-            setTimeout(() => card.classList.remove('flash-highlight'), 1400);
+            card?.classList.add('flash-highlight');
+            setTimeout(() => card?.classList.remove('flash-highlight'), 1400);
           }
         }
         setMobileSheet(true);
-        toast('KI-Vorschlag geladen – Entwurf bleibt von Ihnen veränderbar', 'good');
+        toast(specialUsed ? 'Sonderbeschluss ausgeführt und Restbudget im Entwurf verplant' : 'KI-Vorschlag geladen – Entwurf bleibt veränderbar', 'good');
       });
     }
   });
@@ -881,6 +1054,7 @@ function openHistoryModal(returnCallback = null) {
       </div>
     </div>
     <div class="subpanel" style="margin-top:12px"><h4>Verlaufskurven der acht Bereiche</h4><div class="two-col">${VARIABLES.map((v, i) => `<div style="display:flex;align-items:center;justify-content:space-between;font-size:10.5px"><span>${v.name}</span>${sparklineSvg(historyValues(i), SERIES_COLORS[i], 95, 26)}</div>`).join('')}</div></div>
+    <div class="subpanel" style="margin-top:12px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px"><h4 style="margin:0">Manuelle Speicherstände (3 Slots)</h4><button type="button" class="btn secondary tiny" id="replay-open-btn" ${game.history.length < 2 ? 'disabled' : ''}>${icon('play', 13)} Runden-Replay</button></div><div class="slot-grid" id="slot-grid"></div></div>
   </div><div class="modal-footer">
     <button type="button" class="btn ghost" id="export-game-btn">${icon('save', 15)} Spielstand JSON</button>
     <button type="button" class="btn ghost" id="export-png-btn">${icon('download', 15)} Landkarte PNG</button>
@@ -904,9 +1078,219 @@ function openHistoryModal(returnCallback = null) {
         toast('Aktuelle Weltansicht als Bild gespeichert');
       });
       modal.querySelector('#import-game-btn').addEventListener('click', () => $('#import-input').click());
+      renderSlots(modal);
+      modal.querySelector('#replay-open-btn')?.addEventListener('click', () => { if (game.history.length >= 2) startReplay(); });
     },
     onClose: returnCallback
   });
+}
+
+function slotKey(slotIdx) {
+  return `worleco.slot.v1.${game.saveScope || 'local'}.${slotIdx}`;
+}
+
+function readSlot(slotIdx) {
+  try {
+    const raw = localStorage.getItem(slotKey(slotIdx));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return validSave(parsed) ? parsed : null;
+  } catch { return null; }
+}
+
+function renderSlots(modal) {
+  const grid = modal?.querySelector('#slot-grid');
+  if (!grid) return;
+  grid.innerHTML = [1, 2, 3].map(n => {
+    const entry = readSlot(n);
+    const label = entry ? `Runde ${entry.round} · ${entry.systemId && entry.systemId !== 'klassik' ? getPoliticalSystem(entry.systemId).name : COUNTRIES[entry.countryId].name}` : 'Leerer Speicherplatz';
+    const dateStr = entry?.savedAt ? new Date(entry.savedAt).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+    return `<div class="slot-card" data-slot-card="${n}">
+      <h5>Slot ${n}</h5>
+      <div><b>${label}</b>${dateStr ? `<br><span class="muted-copy">${dateStr}</span>` : '<br><span class="muted-copy">Noch nicht belegt</span>'}</div>
+      <div class="slot-actions">
+        <button type="button" class="btn primary tiny" data-slot-save="${n}">${entry ? 'Überschreiben' : 'Speichern'}</button>
+        ${entry ? `<button type="button" class="btn secondary tiny" data-slot-load="${n}">Laden</button>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+  grid.querySelectorAll('[data-slot-save]').forEach(btn => btn.addEventListener('click', () => {
+    const n = Number(btn.dataset.slotSave);
+    try {
+      localStorage.setItem(slotKey(n), JSON.stringify({ ...game, savedAt: Date.now() }));
+      renderSlots(modal);
+      toast(`Slot ${n} gespeichert`, 'good');
+    } catch { toast('Speichern fehlgeschlagen – Browser-Speicher voll?', 'warn'); }
+  }));
+  grid.querySelectorAll('[data-slot-load]').forEach(btn => btn.addEventListener('click', () => {
+    const data = readSlot(Number(btn.dataset.slotLoad));
+    if (!data) return;
+    closeModal(false);
+    resumeSavedGame({ ...data, saveScope: game.saveScope });
+    toast(`Slot ${btn.dataset.slotLoad} geladen`, 'good');
+  }));
+}
+
+function startReplay() {
+  if (!game.history || game.history.length < 2) { toast('Es gibt noch keine abgeschlossenen Runden für ein Replay.', 'warn'); return; }
+  closeModal(false);
+  setNetworkOpen(false);
+  hideBuildingCard(false);
+  replayActive = true;
+  replayIndex = game.history.length - 1;
+  $('#replay-bar').hidden = false;
+  replayPlaying = true;
+  renderReplayBarShell();
+  renderReplayStep();
+  clearInterval(replayTimer);
+  replayTimer = setInterval(() => {
+    if (!replayActive) return;
+    replayIndex = replayIndex + 1 >= game.history.length ? 0 : replayIndex + 1;
+    renderReplayStep();
+    updateReplayControlsUi();
+  }, 1500);
+  updateReplayControlsUi();
+}
+
+function renderReplayBarShell() {
+  const bar = $('#replay-bar');
+  bar.innerHTML = `<div class="replay-bar-head"><b>Runden-Replay · ${COUNTRIES[game.countryId].name}</b><span class="muted-copy" style="font-size:10.5px">Zeigt den Landkarten-Zustand jeder Runde (dein aktueller Spielstand bleibt unverändert)</span><button type="button" class="btn secondary tiny" id="replay-exit-btn">Beenden</button></div>
+    <div class="replay-controls">
+      <button type="button" class="btn secondary tiny" id="replay-prev-btn" aria-label="Vorherige Runde">‹</button>
+      <button type="button" class="btn secondary tiny" id="replay-play-btn">Pause</button>
+      <button type="button" class="btn secondary tiny" id="replay-next-btn" aria-label="Nächste Runde">›</button>
+      <input type="range" id="replay-range" min="0" max="${game.history.length - 1}" value="${replayIndex}" aria-label="Runde im Replay wählen" />
+    </div>
+    <div id="replay-step-info"></div>`;
+  bar.querySelector('#replay-exit-btn').addEventListener('click', stopReplay);
+  bar.querySelector('#replay-prev-btn').addEventListener('click', () => { replayIndex = Math.max(0, replayIndex - 1); renderReplayStep(); updateReplayControlsUi(); });
+  bar.querySelector('#replay-next-btn').addEventListener('click', () => { replayIndex = Math.min(game.history.length - 1, replayIndex + 1); renderReplayStep(); updateReplayControlsUi(); });
+  bar.querySelector('#replay-play-btn').addEventListener('click', () => { toggleReplayPlay(); });
+  bar.querySelector('#replay-range').addEventListener('input', ev => { replayIndex = Number(ev.target.value); renderReplayStep(); updateReplayControlsUi(); });
+}
+
+let replayPlaying = true;
+function toggleReplayPlay() {
+  replayPlaying = !replayPlaying;
+  clearInterval(replayTimer);
+  replayTimer = null;
+  if (replayPlaying) {
+    replayTimer = setInterval(() => {
+      if (!replayActive) return;
+      replayIndex = replayIndex + 1 >= game.history.length ? 0 : replayIndex + 1;
+      renderReplayStep();
+      updateReplayControlsUi();
+    }, 1500);
+  }
+  updateReplayControlsUi();
+}
+
+function updateReplayControlsUi() {
+  const range = $('#replay-range');
+  if (range) { range.value = String(replayIndex); range.max = String(game.history.length - 1); }
+  const playBtn = $('#replay-play-btn');
+  if (playBtn) playBtn.textContent = replayPlaying && replayTimer ? 'Pause' : 'Abspielen';
+}
+
+function renderReplayStep() {
+  const entry = game.history[replayIndex];
+  if (!entry) return;
+  replayIndex = Math.max(0, Math.min(game.history.length - 1, replayIndex));
+  world.setState({ ...game, values: entry.values, allocations: entry.allocations || { 0: 0, 1: 0, 3: 0, 4: 0 } }, entry.allocations || {});
+  const info = $('#replay-step-info');
+  if (info) {
+    info.innerHTML = `<div style="margin-top:8px;font-size:12px"><b>${entry.round === 0 ? 'Ausgangszustand' : `Nach Runde ${entry.round}`}</b> · Folgebudget <b>${entry.nextAP ?? entry.ap}</b> AP ${entry.deltas ? `· Politik ${entry.values[7]}` : ''}</div>
+      <div class="replay-values">${VARIABLES.map((v, i) => `<span>${v.short}: <b>${fmt(entry.values[i])}</b>${entry.deltas ? ` (${entry.deltas[i] > 0 ? '+' : ''}${entry.deltas[i]})` : ''}</span>`).join('')}</div>`;
+  }
+}
+
+function renderScenarioBar() {
+  const bar = $('#scenario-bar');
+  if (!bar) return;
+  if (!started || !game.scenarioId || cinemaMode) { bar.hidden = true; return; }
+  const ev = evaluateScenario(game);
+  if (!ev) { bar.hidden = true; return; }
+  bar.hidden = false;
+  bar.innerHTML = `<div class="scenario-bar-top"><b>Auftrag: ${ev.name}</b><button type="button" class="micro-btn" id="scenario-quit-btn" title="Szenario beenden und frei weiterspielen" aria-label="Szenario beenden">×</button></div>
+    <div class="scenario-bar-progress">${ev.progressText} · ${ev.statusNote}</div>
+    <div class="scenario-checks">${ev.checks.map(c => `<span class="scenario-check-pill ${c.met ? 'met' : ''}">${c.met ? '✓' : '○'} ${c.label}</span>`).join('')}</div>`;
+  bar.querySelector('#scenario-quit-btn')?.addEventListener('click', () => {
+    game.scenarioId = null;
+    renderScenarioBar();
+    saveGame();
+    toast('Szenario beendet – du spielst jetzt im freien Modus weiter.');
+  });
+}
+
+function setCinemaMode(on) {
+  cinemaMode = Boolean(on);
+  document.body.classList.toggle('cinema-mode', cinemaMode);
+  const bar = $('#cinema-bar');
+  if (bar) bar.hidden = !cinemaMode;
+  $('#cinema-btn')?.classList.toggle('active', cinemaMode);
+  world.pinsHidden = cinemaMode || networkOpen || !world.labelsVisible;
+  if (cinemaMode && replayActive) stopReplay();
+  refreshInsets(false);
+  renderScenarioBar();
+}
+
+function focusNearestBuildingForCinema(types, fallbackVar, zoom = 2.4) {
+  const pool = (world.data?.buildings || []).filter(b => types.includes(b.type) && b.w > 14 && b.d > 14);
+  if (!pool.length) { world.focusVar(fallbackVar, zoom); return; }
+  pool.sort((a, b) => (Math.abs(a.x - 760) + Math.abs(a.y - 600)) - (Math.abs(b.x - 760) + Math.abs(b.y - 600)));
+  world.focusBuilding(pool[0], zoom);
+}
+
+function applyCinemaPreset(idx) {
+  hideBuildingCard(false);
+  if (idx === 0) { world.focusHall(2.25); world.selectedBuilding = world.hallBuilding; world.selectedVar = 1; }
+  else if (idx === 1) focusNearestBuildingForCinema(['hospital', 'familycenter'], 4, 2.6);
+  else if (idx === 2) focusNearestBuildingForCinema(['parliament', 'market', 'dome'], 7, 2.3);
+  else if (idx === 3) focusNearestBuildingForCinema(['factory', 'powerplant', 'recycling'], 1, 2.4);
+  else focusNearestBuildingForCinema(['school', 'library', 'university'], 3, 2.4);
+  document.querySelectorAll('[data-cinema-preset]').forEach(b => b.classList.toggle('active', Number(b.dataset.cinemaPreset) === idx));
+}
+
+function openAccountSwitchDialog(state, proceed) {
+  const activeLabel = state.authenticated && state.user ? `@${state.user.username || state.user.displayName}` : 'lokalen Spiel ohne Konto';
+  const ownerLabel = game.playerName || (game.saveScope && game.saveScope.startsWith('user_') ? `Konto ${game.saveScope.slice(5, 11)}…` : 'lokalen Speicher');
+  const accountSave = readSavedGameForScope(state.authenticated && state.user?.id ? `user_${state.user.id}` : 'local');
+  openModal(`${closeButton()}<div class="modal-body">
+    <div class="modal-header"><span class="eyebrow">KONTO GEWECHSELT · SPIELSTAND-SCHUTZ</span><h2>Wem gehört diese laufende Amtszeit?</h2>
+    <p class="modal-lead">Diese Amtszeit wurde für <b>${ownerLabel}</b> begonnen. Jetzt ist <b>${activeLabel}</b> angemeldet. Dein Fortschritt und der Name auf der Urkunde bleiben geschützt.</p></div>
+    <div class="special-list">
+      <div class="subpanel"><h4>Laufende Amtszeit weiterspielen</h4><p class="body-copy">Autosave, Name und Bestenlisten-Zuordnung bleiben beim ursprünglichen Besitzer. Es wird nichts in das neue Konto überschrieben.</p></div>
+      <div class="subpanel"><h4>Oder unter dem aktiven Konto neu beginnen</h4><p class="body-copy">Startet sofort eine frische Amtszeit in derselben Region und für das jetzt aktive Konto.</p></div>
+    </div>
+  </div><div class="modal-footer" style="flex-wrap:wrap;gap:8px">
+    ${accountSave ? `<button type="button" class="btn ghost" id="as-resume-btn">Stand des aktiven Kontos laden (R${accountSave.round})</button>` : ''}
+    <button type="button" class="btn secondary" id="as-new-btn">Neue Amtszeit für aktives Konto</button>
+    <span class="spacer"></span>
+    <button type="button" class="btn primary" id="as-keep-btn">Laufende Amtszeit weiterführen</button>
+  </div>`, {
+    className: 'account-switch-modal',
+    onClose: () => { saveGame(); renderAll(); },
+    onMount(modal) {
+      const keep = () => { closeModal(true); toast(`Amtszeit bleibt für ${ownerLabel} gespeichert`); };
+      modal.querySelector('#as-keep-btn').addEventListener('click', keep);
+      modal.querySelector('#as-new-btn').addEventListener('click', () => {
+        startNewGame(game.countryId, { ...game.options, scenarioId: null });
+      });
+      modal.querySelector('#as-resume-btn')?.addEventListener('click', () => {
+        const raw = readSavedGameForScope(state.authenticated && state.user?.id ? `user_${state.user.id}` : 'local');
+        if (raw) resumeSavedGame(raw);
+      });
+    }
+  });
+}
+
+function stopReplay() {
+  replayActive = false;
+  clearInterval(replayTimer);
+  replayTimer = null;
+  const bar = $('#replay-bar');
+  if (bar) bar.hidden = true;
+  if (world) world.setState(game, game.allocations);
 }
 
 function openHelpModal(returnCallback = null) {
@@ -927,14 +1311,23 @@ function openHelpModal(returnCallback = null) {
   </div><div class="modal-footer"><span class="spacer"></span><button type="button" class="btn primary" data-close-modal>Loslegen</button></div>`, { onClose: returnCallback });
 }
 
+function riskPreviewHtml(choice) {
+  const rp = eventRiskPreview(choice, game.values);
+  return `<div class="risk-preview-strip">
+    <div class="risk-chips">${rp.chips.map(c => `<span class="risk-chip ${c.tone}" title="${c.title}">${c.label}</span>`).join('')}<span class="muted-copy" style="font-size:9.5px">Treffsicherheit: ${rp.certainty}</span></div>
+    <div>${rp.notes.join(' · ')}</div>
+  </div>`;
+}
+
 function openEventModal() {
   if (!game.pendingEvent) return;
   const event = EVENTS.find(e => e.id === game.pendingEvent);
   if (!event) { game.pendingEvent = null; return; }
+  const riskOn = localStorage.getItem(RISK_PREVIEW_KEY) === '1';
   const choices = event.choices.map((choice, index) => {
     const affordable = choice.cost <= game.ap;
     return `<button type="button" class="event-choice" data-event-choice="${index}" ${affordable ? '' : 'disabled'}>
-      <div><b>${choice.label}</b><p>${choice.note}</p></div>
+      <div><b>${choice.label}</b><p>${choice.note}</p><div class="risk-preview-mount" data-risk-choice="${index}" ${riskOn ? '' : 'hidden'}>${riskPreviewHtml(choice)}</div></div>
       <span class="choice-cost ${choice.cost === 0 ? 'free' : ''}">${choice.cost === 0 ? '0 AP' : `${choice.cost} AP`}</span>
     </button>`;
   }).join('');
@@ -945,10 +1338,17 @@ function openEventModal() {
       <h2>${event.title}</h2>
       <p class="event-text">${event.text}</p>
       <div class="event-choices">${choices}</div>
+      <label class="risk-toggle-row"><span>Risiko-Vorschau: Richtung und Unsicherheit anzeigen (ohne exakte Zahlen)</span><input type="checkbox" id="risk-preview-toggle" ${riskOn ? 'checked' : ''} /></label>
       <div class="event-budget-note"><span>Aktuell verfügbar: <b>${game.ap} Aktionspunkte</b> · Ihre Entscheidung verbraucht ggf. AP aus diesem Haushalt.</span></div>
     </div>`, {
     className: 'event-modal', locked: true, autoFocus: false,
     onMount(modal) {
+      modal.querySelector('#risk-preview-toggle')?.addEventListener('click', ev => ev.stopPropagation());
+      modal.querySelector('#risk-preview-toggle')?.addEventListener('change', ev => {
+        const on = ev.target.checked;
+        try { localStorage.setItem(RISK_PREVIEW_KEY, on ? '1' : '0'); } catch { /* ignore */ }
+        modal.querySelectorAll('.risk-preview-mount').forEach(el => { el.hidden = !on; });
+      });
       modal.querySelectorAll('[data-event-choice]').forEach(btn => btn.addEventListener('click', () => {
         const before = [...game.values];
         const next = applyEventChoice(game, Number(btn.dataset.eventChoice));
@@ -1011,7 +1411,8 @@ async function simulateCurrentRound() {
   setNetworkOpen(false);
   $('#onboarding-tip').hidden = true;
   const allocations = { ...game.allocations };
-  const result = simulateRound(game, allocations);
+  const inputBeforeRound = game;
+  const result = simulateRound(inputBeforeRound, allocations);
   lastSimResult = result;
   const token = { skip: false };
   currentSimToken = token;
@@ -1048,6 +1449,8 @@ async function simulateCurrentRound() {
   currentSimToken = null;
 
   game = result.state;
+  game.lastAttribution = explainRound(inputBeforeRound, allocations);
+  game = recordScenarioRound(game);
   simulating = false;
   world.setState(game, game.allocations);
   world.flashImpact(result.trace, result.after);
@@ -1099,8 +1502,13 @@ function openRoundReportModal(result) {
     <div class="modal-header"><span class="eyebrow">HAUSHALTSJAHR ${result.state.completedRounds} ABGESCHLOSSEN</span><h2>Und so wirkte Ihr Eingriff</h2></div>
     <div class="report-hero"><div class="report-ap-big"><strong>${game.ap}</strong><span>Aktionspunkte für Jahr ${nextRound}</span></div><div><h3>${game.ap > result.state.budgetBreakdown[0].value + 5 ? 'Ihr System erwirtschaftet Handlungsspielraum' : 'Knapp kalkulierter Spielraum'}</h3><p>${comment}</p></div></div>
     <div class="result-grid">${tiles}</div>
+    <div class="subpanel" style="margin:12px 0;background:var(--paper-bright)">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap"><h4 style="margin-bottom:2px">Woher kommen die Veränderungen?</h4><span class="muted-copy" style="font-size:10px">Klick auf eine Zeile für Details · exakte Zerlegung, Summe = Netto</span></div>
+      ${attributionListHtml(result)}
+    </div>
+    ${scenarioReportNoteHtml()}
     <div class="two-col">
-      <div class="subpanel"><h4>Stärkste Veränderungen</h4><div class="trace-list">${significant.map(t => `<div class="trace-item"><span>${VARIABLES[t.from].short} → ${VARIABLES[t.to].name}</span><b style="color:${t.delta > 0 ? 'var(--accent)' : 'var(--blue)'}">${t.delta > 0 ? '+' : ''}${t.delta} ${VARIABLES[t.to].short}</b></div>`).join('')}</div></div>
+      <div class="subpanel"><h4>Stärkste Einzelschritte im Netz</h4><div class="trace-list">${significant.map(t => `<div class="trace-item"><span>${VARIABLES[t.from].short} → ${VARIABLES[t.to].name}</span><b style="color:${t.delta > 0 ? 'var(--accent)' : 'var(--blue)'}">${t.delta > 0 ? '+' : ''}${t.delta} ${VARIABLES[t.to].short}</b></div>`).join('')}</div></div>
       <div class="subpanel"><h4>So setzt sich das Budget zusammen</h4><div class="trace-list">${game.budgetBreakdown.map(b => `<div class="trace-item"><span>${b.label}</span><b style="color:${b.value >= 0 ? 'var(--good)' : 'var(--bad)'}">${b.value >= 0 ? '+' : ''}${b.value}</b></div>`).join('')}</div></div>
     </div>
     ${game.pendingEvent ? `<div class="crisis-banner warn" style="margin-top:12px">Neue Entwicklung im Land: Eine Ereigniskarte liegt für Runde ${game.round} zur Entscheidung bereit.</div>` : ''}
@@ -1112,6 +1520,7 @@ function openRoundReportModal(result) {
   </div>`, {
     onClose: () => { if (started && game.pendingEvent && !activeModal) setTimeout(() => openEventModal(), 30); },
     onMount(modal) {
+      modal.querySelectorAll('[data-attr-open-area]').forEach(btn => btn.addEventListener('click', () => openAreaModal(Number(btn.dataset.attrOpenArea), true)));
       modal.querySelector('#continue-round-btn').addEventListener('click', () => {
         closeModal(true);
         if (!game.pendingEvent) setMobileSheet(window.innerWidth > 820);
@@ -1124,6 +1533,40 @@ function openRoundReportModal(result) {
       });
     }
   });
+}
+
+function attributionListHtml(result) {
+  const attr = game.lastAttribution;
+  if (!attr) return '<p class="body-copy">Keine Zerlegung verfügbar.</p>';
+  return `<div class="attribution-card">${attr.perArea.map(a => {
+    const v = VARIABLES[a.index];
+    const deltaCls = Math.abs(a.total) < 0.5 ? 'neutral' : (qualityOf(a.index, result.after[a.index]) - qualityOf(a.index, result.before[a.index])) > 0 ? 'good' : 'bad';
+    const chains = topChainsForArea(result.trace, a.index, 2);
+    const leverChips = a.levers.slice(0, 4).map(l => `<span class="lever-share-chip">${l.name} <b>${fmtSigned(l.delta)}</b></span>`).join('');
+    return `<details class="attr-details" style="border-bottom:1px solid #edf0ea">
+      <summary style="list-style:none;cursor:pointer;padding:10px 12px">
+        <div class="attribution-row-head"><b>${v.name}</b><span class="delta-chip ${deltaCls}">Netto ${fmtSigned(a.total)}</span></div>
+        <div class="attribution-split">
+          <span class="attr-pill policy">Dein Haushalt ${fmtSigned(a.policy)}</span>
+          <span class="attr-pill prior">Spätfolgen/Programme ${fmtSigned(a.prior)}</span>
+          <span class="attr-pill system">Eigendynamik ${fmtSigned(a.system)}</span>
+        </div>
+      </summary>
+      <div style="padding:0 12px 11px">
+        <div class="attribution-levers">${leverChips || '<span class="muted-copy">Kein Anteil der 4 Hebel über 0,05.</span>'}</div>
+        ${chains.length ? `<div class="trace-list" style="margin-top:6px">${chains.map(t => `<div class="trace-item"><span>${t.type === 'delay' ? 'Spätfolge' : t.type === 'consensus' ? 'Konsens' : t.type === 'invest' ? 'Haushalt' : 'Wirkweg'} · ${t.label || VARIABLES[t.from].name}</span><b>${fmtSigned(t.delta)}</b></div>`).join('')}</div>` : ''}
+        <div class="inline-actions" style="margin-top:8px"><button type="button" class="btn ghost tiny" data-attr-open-area="${a.index}">Bereichsdetails & Netz hervorheben ${icon('arrow', 12)}</button></div>
+      </div>
+    </details>`;
+  }).join('')}</div>`;
+}
+
+function scenarioReportNoteHtml() {
+  if (!game.scenarioId) return '';
+  const ev = evaluateScenario(game);
+  if (!ev) return '';
+  const color = ev.won ? 'good' : ev.finished ? 'bad' : 'mid';
+  return `<div class="effect-pills" style="margin-bottom:10px"><span class="tone-badge tone-${color}">Szenario „${ev.name}“: ${ev.statusNote}</span><span class="muted-copy" style="font-size:11px">${ev.progressText}</span></div>`;
 }
 
 function openEndModal(kind) {
@@ -1221,7 +1664,7 @@ function bindControls() {
   $('#open-countries-btn').addEventListener('click', () => openIntro(true));
   $('#toggle-network-btn').addEventListener('click', () => setNetworkOpen(!networkOpen));
   $('#close-network-btn').addEventListener('click', () => setNetworkOpen(false));
-  $('#network-fit-btn').addEventListener('click', () => { networkView.selectedLink = null; networkView.selectedNode = null; networkView.filter = 'all'; networkView.render(game); });
+  $('#network-fit-btn').addEventListener('click', () => { networkView.selectedLink = null; networkView.selectedNode = null; networkView.highlightedLinks = null; networkView.filter = 'all'; networkView.render(game); });
   $('#left-network-link').addEventListener('click', () => setNetworkOpen(true));
   $('#open-history-btn').addEventListener('click', () => openHistoryModal());
   $('#leaderboard-btn').addEventListener('click', () => leaderboardUi?.openLeaderboard({ fromIntro: false }));
@@ -1308,6 +1751,9 @@ function bindControls() {
     $('#pause-world-btn').classList.toggle('active', world.paused);
   });
   $('#close-tip-btn').addEventListener('click', () => { $('#onboarding-tip').hidden = true; });
+  $('#cinema-btn').addEventListener('click', () => setCinemaMode(!cinemaMode));
+  $('#cinema-exit-btn').addEventListener('click', () => setCinemaMode(false));
+  document.querySelectorAll('[data-cinema-preset]').forEach(btn => btn.addEventListener('click', () => applyCinemaPreset(Number(btn.dataset.cinemaPreset))));
   worldCanvas.addEventListener('contextmenu', ev => ev.preventDefault());
 
   $('#import-input').addEventListener('change', async ev => {
@@ -1326,6 +1772,8 @@ function bindControls() {
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     if (ev.key === 'Escape') {
       if (activeModal) { if (!activeModal.locked) closeModal(true); }
+      else if (replayActive) stopReplay();
+      else if (cinemaMode) setCinemaMode(false);
       else if (networkOpen) setNetworkOpen(false);
       else if ($('#left-hud').classList.contains('mobile-open')) $('#left-hud').classList.remove('mobile-open');
       return;
@@ -1348,11 +1796,14 @@ bindControls();
 renderAll();
 authUi = installAuthUi({
   openModal, closeModal, toast,
-  onStateChange: (state) => {
-    if (state.authenticated && state.user) game.playerName = state.user.displayName || state.user.username;
-    else if (game) delete game.playerName;
-  },
+  onStateChange: () => { /* Spielstand-Besitzer und playerName bleiben fest an die Amtszeit gebunden */ },
   onAfterAuth: (proceed, state) => {
+    const scopeNow = state.authenticated && state.user?.id ? `user_${state.user.id}` : 'local';
+    if (started && game.status === 'running' && game.saveScope && scopeNow !== game.saveScope) {
+      closeModal(false);
+      openAccountSwitchDialog(state, proceed);
+      return;
+    }
     if (!proceed && started) {
       closeModal(false);
       renderAll();
@@ -1387,7 +1838,12 @@ const worlecoApi = {
   resumeSavedGame,
   simulate: simulateCurrentRound,
   setNetworkOpen,
-  openAdvisorModal
+  openAdvisorModal,
+  openAreaModal,
+  setCinemaMode,
+  setMobileSheet,
+  startReplay,
+  saveSlotsKeyPrefix: 'worleco.slot.v1'
 };
 window.__WORLECO__ = worlecoApi;
 window.worldeco = worlecoApi;
@@ -1526,7 +1982,7 @@ function executeSpecialAction(actionId, payload = {}) {
     toast('Aktion nicht möglich: Prüfe Aktionspunkte oder Abklingzeit.', 'warn');
     return;
   }
-  game = next;
+  game = recordScenarioSpecial(next, payload);
   const trace = (game.lastSystemAction?.applied || []).map(a => ({ to: a.target, delta: a.delta }));
   world.setState(game, game.allocations);
   world.flashImpact(trace, game.values);

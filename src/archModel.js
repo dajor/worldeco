@@ -953,7 +953,7 @@ export function drawExhibitionAccents(ctx, w) {
     if (w.cam.zoom < 0.34) return;
   }
   w.applyScreen(ctx);
-  const icons = w.cam.zoom > 1.7 ? GLOW_POINTS.slice(0, 5) : GLOW_POINTS;
+  const icons = w.cam.zoom < 0.75 ? [GLOW_POINTS[0], GLOW_POINTS[5], GLOW_POINTS[7], GLOW_POINTS[9]] : w.cam.zoom > 1.7 ? GLOW_POINTS.slice(0, 5) : GLOW_POINTS;
   for (let i = 0; i < icons.length; i++) {
     const g = icons[i];
     const base = w.worldToScreen(g.x, g.y, 6), top = w.worldToScreen(g.x, g.y, g.z + Math.sin(w.time * 2 + i) * 3);

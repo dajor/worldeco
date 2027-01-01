@@ -130,6 +130,14 @@ export class EcoWorld {
     this.destroyed = false;
     this.frameCount = 0;
     this.lastPinKey = '';
+    this.qualityLevel = 2;
+    this.crowdFactor = 1;
+    this.maxDprCap = null;
+    this.perfWindowStart = performance.now();
+    this.perfFrameSum = 0;
+    this.perfFrameCount = 0;
+    this.lastQualityChange = 0;
+    this.fastWindows = 0;
 
     for (let i = 0; i < 240; i++) {
       this.smoke.push({ active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, life: 1, size: 10, shade: 0 });
@@ -373,7 +381,8 @@ export class EcoWorld {
     this.width = Math.max(1, rect.width);
     this.height = Math.max(1, rect.height);
     const mobile = this.width < 760;
-    this.dpr = Math.min(window.devicePixelRatio || 1, mobile ? 1.5 : 1.8);
+    const cap = this.maxDprCap || (mobile ? 1.5 : 1.8);
+    this.dpr = Math.min(window.devicePixelRatio || 1, cap);
     this.canvas.width = Math.round(this.width * this.dpr);
     this.canvas.height = Math.round(this.height * this.dpr);
     if (this.minimap) {
@@ -531,10 +540,49 @@ export class EcoWorld {
     return null;
   }
 
+  trackPerformance(frameMs, now) {
+    if (document.hidden || frameMs > 250 || frameMs <= 0) return;
+    this.perfFrameSum += frameMs;
+    this.perfFrameCount += 1;
+    const elapsed = now - this.perfWindowStart;
+    if (elapsed < 2000) return;
+    const avgMs = this.perfFrameSum / Math.max(1, this.perfFrameCount);
+    this.perfFrameSum = 0;
+    this.perfFrameCount = 0;
+    this.perfWindowStart = now;
+    if (now - this.lastQualityChange < 10000) return;
+    if (avgMs > 25 && this.qualityLevel > 0) {
+      this.qualityLevel -= 1;
+      this.lastQualityChange = now;
+      this.fastWindows = 0;
+      this.applyQualityLevel();
+    } else if (avgMs < 13.5 && this.qualityLevel < 2) {
+      this.fastWindows += 1;
+      if (this.fastWindows >= 3 && now - this.lastQualityChange > 20000) {
+        this.qualityLevel += 1;
+        this.lastQualityChange = now;
+        this.fastWindows = 0;
+        this.applyQualityLevel();
+      }
+    } else {
+      this.fastWindows = 0;
+    }
+  }
+
+  applyQualityLevel() {
+    const caps = [1.0, 1.2, null];
+    const crowds = [0.62, 0.75, 1];
+    this.maxDprCap = caps[this.qualityLevel] ?? null;
+    this.crowdFactor = crowds[this.qualityLevel] ?? 1;
+    this.resize();
+  }
+
   loop(ts) {
     if (this.destroyed) return;
-    const dt = Math.min(0.05, Math.max(0.001, (ts - this.lastTs) / 1000));
+    const rawFrameMs = ts - this.lastTs;
+    const dt = Math.min(0.05, Math.max(0.001, rawFrameMs / 1000));
     this.lastTs = ts;
+    this.trackPerformance(rawFrameMs, ts);
     const motionDt = this.paused ? 0 : dt * this.speed;
     this.time += motionDt;
     const smooth = 1 - Math.exp(-dt * 10);
@@ -1036,7 +1084,8 @@ export class EcoWorld {
     const v = this.values();
     const prodFactor = clamp(v[1] / 20, 0.08, 1.6);
     const cleanFactor = clamp(1.2 - v[0] / 34, 0.25, 1.2);
-    this.smokeBudget += dt * (22 * prodFactor * cleanFactor);
+    const smokeScale = this.qualityLevel === 0 ? 0.45 : this.qualityLevel === 1 ? 0.72 : 1;
+    this.smokeBudget += dt * (22 * prodFactor * cleanFactor) * smokeScale;
     const sources = [];
     for (const b of this.data.buildings) {
       if (!b.chimneys || !b.chimneys.length) continue;
@@ -1130,10 +1179,10 @@ export class EcoWorld {
   getCutawayOpen(b) {
     if (this.cutawayMode === 'open') return 1;
     if (this.cutawayMode === 'closed') return 0;
-    const t = clamp((this.cam.zoom - 0.46) / 0.72, 0, 1);
+    const t = clamp((this.cam.zoom - 0.7) / 0.75, 0, 1);
     let open = t * t * (3 - 2 * t);
     if (b === this.selectedBuilding) open = Math.max(open, 0.94);
-    else if (b.varIndex === this.hoveredVar && this.cam.zoom > 0.72) open = Math.max(open, 0.42);
+    else if (b.varIndex === this.hoveredVar && this.cam.zoom > 0.85) open = Math.max(open, 0.35);
     return open;
   }
 
@@ -1388,7 +1437,7 @@ export class EcoWorld {
     const push = (kind, obj, x, y, extra = 0) => items.push({ kind, obj, depth: x + y + extra, x, y });
 
     const congestion = clamp((v[6] - 25) * 0.022 + (v[1] - 12) * 0.018, 0, 0.65);
-    const activeCars = clamp(Math.round(18 + v[6] * 1.25 + v[1] * 1.05 - v[0] * 0.4), 18, this.data.vehicles.length);
+    const activeCars = clamp(Math.round((18 + v[6] * 1.25 + v[1] * 1.05 - v[0] * 0.4) * (0.75 + 0.25 * this.crowdFactor)), 14, this.data.vehicles.length);
     for (let i = 0; i < activeCars; i++) {
       const veh = this.data.vehicles[i];
       const road = this.data.preppedRoads[veh.road];
@@ -1405,7 +1454,7 @@ export class EcoWorld {
       push('tractor', pos, pos.x, pos.y);
     }
 
-    const activePeople = clamp(Math.round(100 + v[6] * 8), 80, this.data.people.length);
+    const activePeople = clamp(Math.round((100 + v[6] * 8) * this.crowdFactor), Math.round(60 * this.crowdFactor), this.data.people.length);
     for (let i = 0; i < activePeople; i++) {
       const p = this.data.people[i];
       const prep = this.data.peoplePaths[p.path];
@@ -1689,27 +1738,74 @@ export class EcoWorld {
 
   updatePins() {
     if (!this.pinElements) return;
+    const mobile = this.width <= 820;
+    const fullW = mobile ? 54 : 134;
+    const fullH = 36;
+    const compactW = mobile ? 30 : 33;
+    const compactH = mobile ? 30 : 33;
+    const overlaps = (ax, ay, aw, ah, bx, by, bw, bh) =>
+      ax - aw / 2 < bx + bw / 2 + 6 && bx - bw / 2 < ax + aw / 2 + 6 && ay - ah < by + 4 && by - bh < ay + 4;
+
+    const items = [];
     for (const zone of ZONE_SHAPES) {
       const el = this.pinElements.get(zone.varIndex);
-      const p = this.worldToScreen(zone.pin.x, zone.pin.y, 115);
-      const onScreen = p.x > 20 && p.x < this.width - 20 && p.y > 30 && p.y < this.height - 20;
-      el.style.display = this.labelsVisible && onScreen && !this.pinsHidden ? '' : 'none';
-      if (!this.labelsVisible || this.pinsHidden || !onScreen) continue;
-      el.style.transform = `translate3d(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px,0) translate(-50%,-100%)`;
       const value = this.values()[zone.varIndex];
-      const alloc = this.allocations[zone.varIndex] || 0;
       const tone = toneForValue(zone.varIndex, value);
-      const key = `${Math.round(value)}|${alloc}|${this.selectedVar === zone.varIndex}`;
+      const selected = this.selectedVar === zone.varIndex;
+      const hovered = this.hoveredVar === zone.varIndex;
+      const priority = selected ? 0 : hovered ? 1 : tone === 'bad' ? 2 : 3;
+      const p = this.worldToScreen(zone.pin.x, zone.pin.y, 115);
+      items.push({ zone, el, value, tone, selected, hovered, priority, x: p.x, y: p.y });
+    }
+    items.sort((a, b) => a.priority - b.priority || a.zone.varIndex - b.zone.varIndex);
+
+    const placed = [];
+    for (const item of items) {
+      const { el, x, y } = item;
+      const minX = (this.insets?.left || 0) + 26;
+      const maxX = this.width - (this.insets?.right || 0) - 26;
+      const clampedX = Math.max(minX, Math.min(maxX, x));
+      const baseVisible = this.labelsVisible && !this.pinsHidden && maxX > minX && clampedX > 16 && clampedX < this.width - 16 && y > 24 && y < this.height - 16;
+      if (!baseVisible) {
+        el.style.display = 'none';
+        continue;
+      }
+      const nudges = item.selected || item.hovered ? [0, -40, 40, -78, 78] : item.priority === 2 ? [0, -38, 38] : [0];
+      let chosen = null;
+      for (const dy of nudges) {
+        const cx = clampedX, cy = y + dy;
+        const hit = placed.some(b => overlaps(cx, cy, fullW, fullH, b.x, b.y, b.w, b.h));
+        if (!hit) { chosen = { cx, cy, compact: false, hide: false }; break; }
+      }
+      if (!chosen) {
+        if (item.selected || item.hovered) {
+          const dy = -84 - (item.priority * 10);
+          chosen = { cx: clampedX, cy: y + dy, compact: false, hide: false };
+        } else {
+          const compactHit = placed.some(b => overlaps(clampedX, y, compactW, compactH, b.x, b.y, b.w, b.h));
+          chosen = compactHit && this.cam.zoom < 0.5 ? { hide: true } : { cx: clampedX, cy: y, compact: true, hide: false };
+        }
+      }
+
+      el.style.display = chosen.hide ? 'none' : '';
+      if (chosen.hide) continue;
+      el.style.transform = `translate3d(${chosen.cx.toFixed(1)}px,${chosen.cy.toFixed(1)}px,0) translate(-50%,-100%)`;
+      el.style.zIndex = item.selected ? '14' : item.hovered ? '13' : chosen.compact ? '3' : String(6 + (5 - item.priority));
+      el.classList.toggle('map-pin-compact', Boolean(chosen.compact));
+      placed.push({ x: chosen.cx, y: chosen.cy, w: chosen.compact ? compactW : fullW, h: chosen.compact ? compactH : fullH });
+
+      const alloc = this.allocations[item.zone.varIndex] || 0;
+      const key = `${Math.round(item.value)}|${alloc}|${item.selected}`;
       if (el.dataset.cache !== key) {
         el.dataset.cache = key;
-        el.querySelector('[data-pin-value]').textContent = String(Math.round(value));
+        el.querySelector('[data-pin-value]').textContent = String(Math.round(item.value));
         const deltaEl = el.querySelector('[data-pin-delta]');
         deltaEl.textContent = alloc ? `${alloc > 0 ? '+' : ''}${alloc}` : '';
         deltaEl.className = alloc > 0 ? 'delta-pos' : 'delta-neg';
       }
-      el.classList.toggle('is-selected', this.selectedVar === zone.varIndex);
-      el.classList.toggle('is-hovered', this.hoveredVar === zone.varIndex);
-      for (const t of Object.keys(TONE_COLORS)) el.classList.toggle(`tone-${t}`, t === tone);
+      el.classList.toggle('is-selected', item.selected);
+      el.classList.toggle('is-hovered', item.hovered);
+      for (const t of Object.keys(TONE_COLORS)) el.classList.toggle(`tone-${t}`, t === item.tone);
     }
   }
 

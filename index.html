@@ -191,7 +191,24 @@
         <div class="cutaway-mode-label" id="cutaway-mode-label">Auto</div>
         <button type="button" id="labels-btn" class="active" title="Beschriftung ein/aus" aria-label="Beschriftung ein/aus"><span data-icon="eye"></span></button>
         <button type="button" id="pause-world-btn" title="Weltenanimation pausieren" aria-label="Weltenanimation pausieren"><span data-icon="pause"></span></button>
+        <span class="toolbar-sep"></span>
+        <button type="button" id="cinema-btn" title="Kinoansicht: Panels ausblenden (Esc beendet)" aria-label="Kinoansicht umschalten"><span data-icon="compass"></span></button>
       </div>
+
+      <div class="cinema-bar" id="cinema-bar" hidden>
+        <div class="cinema-bar-head"><b>Kinoansicht</b><span>Esc oder × beendet</span><button type="button" class="micro-btn" id="cinema-exit-btn" aria-label="Kinoansicht beenden">×</button></div>
+        <div class="cinema-presets">
+          <button type="button" data-cinema-preset="0">1 · Terminalhalle</button>
+          <button type="button" data-cinema-preset="1">2 · Klinik im Schnitt</button>
+          <button type="button" data-cinema-preset="2">3 · Parlament & Markt</button>
+          <button type="button" data-cinema-preset="3">4 · Industrie & Kraftwerk</button>
+          <button type="button" data-cinema-preset="4">5 · Schule & Bibliothek</button>
+        </div>
+      </div>
+
+      <div class="scenario-bar" id="scenario-bar" hidden></div>
+
+      <div class="replay-bar paper-card" id="replay-bar" hidden></div>
 
       <div class="map-hint glass-pill" id="map-hint">
         <span>Ziehen: Kamera</span><i></i><span>Zoom: Dächer öffnen</span><i></i><span>Klick: Gebäude-Innenraum</span>
