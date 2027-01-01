@@ -1134,3 +1134,12 @@ body.cinema-mode .map-toolbar { transition: right .35s ease, top .35s ease; righ
   #cutaway-mode-label, #zoom-readout { display: none; }
   body.cinema-mode .map-toolbar { right: auto; top: auto; bottom: 14px; }
 }
+
+.system-choice-art svg { width: 100%; height: 100%; display: block; }
+.system-choice-art[data-system-art="usa"] { background: #34638f; }
+.system-choice-art[data-system-art="china"] { background: #c6362d; }
+.system-choice-art[data-system-art="eu"] { background: #2c57a0; }
+@media (max-width: 820px), (max-height: 560px) and (max-width: 1000px) {
+  .system-choice-art, .system-choice-art svg { height: 108px; min-height: 108px; }
+  .system-flag-chip svg { width: 24px; height: 16px; display: block; }
+}

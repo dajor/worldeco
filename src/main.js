@@ -606,7 +606,17 @@ function closeButton() {
 
 function systemFlagMini(systemId) {
   if (systemId === 'usa') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#f5f2ea"/><path d="M0 2h24M0 6h24M0 10h24M0 14h24" stroke="#c94037" stroke-width="2"/><rect width="10" height="8.5" fill="#284d86"/></svg>`;
-  if (systemId === 'china') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#d9342b"/><circle cx="6" cy="5" r="2.3" fill="#f5cf49"/></svg>`;
+  if (systemId === 'china') {
+    const star = (cx, cy, r) => {
+      const pts = Array.from({ length: 10 }, (_, i) => {
+        const a = -Math.PI / 2 + i * Math.PI / 5;
+        const rad = i % 2 === 0 ? r : r * 0.42;
+        return `${(cx + Math.cos(a) * rad).toFixed(2)},${(cy + Math.sin(a) * rad).toFixed(2)}`;
+      }).join(' ');
+      return `<polygon points="${pts}" fill="#f5cf49"/>`;
+    };
+    return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#d9342b"/>${star(5.4, 5.2, 2.5)}${star(10.2, 2.5, 0.95)}${star(11.6, 4.8, 0.95)}${star(11.5, 7.8, 0.95)}${star(10.0, 10.2, 0.95)}</svg>`;
+  }
   if (systemId === 'eu') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#2a559e"/><circle cx="12" cy="8" r="4.3" fill="none" stroke="#f3cb45" stroke-width="1.7" stroke-dasharray="1.4 1.5"/></svg>`;
   return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#2f6f73"/><path d="M5 12 12 4l7 8Z" fill="none" stroke="#f4c56d" stroke-width="1.6"/></svg>`;
 }
@@ -620,7 +630,7 @@ function systemChoiceCardHtml(systemId) {
   const pros = s.strengths.map(t => `<div class="system-trait pro"><b>+</b><span>${t}</span></div>`).join('');
   const cons = s.tradeoffs.map(t => `<div class="system-trait con"><b>–</b><span>${t}</span></div>`).join('');
   return `<article class="system-choice" data-system-card="${systemId}">
-    <div class="system-choice-art">${systemArt(systemId)}<span class="system-choice-badge">${s.badge}</span></div>
+    <div class="system-choice-art" data-system-art="${systemId}">${systemArt(systemId)}<span class="system-choice-badge">${s.badge}</span></div>
     <div class="system-choice-copy">
       <div class="system-choice-title"><h4>${s.name}</h4><span class="system-flag-chip">${systemFlagMini(systemId)}</span></div>
       <p class="system-alignment">${s.alignment}</p>
