@@ -46,9 +46,10 @@ jobs:
             git init
             git remote add origin https://github.com/dajor/worldeco.git
           fi
-          git remote set-url origin "https://x-access-token:${CHECKOUT_TOKEN}@github.com/dajor/worldeco.git"
+          git remote set-url origin https://github.com/dajor/worldeco.git
           git config --local gc.auto 0
-          git config --local credential.helper ""
+          git config --local --unset-all http.https://github.com/.extraheader || true
+          git config --local --unset-all credential.helper || true
           export GIT_TERMINAL_PROMPT=0
           ok=0
           for attempt in 1 2 3 4 5 6; do
@@ -221,15 +222,18 @@ jobs:
           exit 1
 
       - name: Publish SemVer commit and tag back to main
-        timeout-minutes: 3
+        timeout-minutes: 4
         shell: bash
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          PUSH_URL="https://x-access-token:${RELEASE_TOKEN}@github.com/dajor/worldeco.git"
           push_with_retry() {
             for attempt in 1 2 3 4 5; do
-              if timeout 45 git -c credential.helper= -c http.version=HTTP/1.1 -c protocol.version=1 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 push origin "$@"; then
+              if timeout 45 git -c credential.helper= -c http.version=HTTP/1.1 -c protocol.version=1 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 push "$PUSH_URL" "$@"; then
                 return 0
               fi
               echo "git push attempt $attempt failed – retrying in 10s" >&2
