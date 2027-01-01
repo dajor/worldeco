@@ -19,7 +19,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: process.env.WORLECO_API_TARGET || 'http://127.0.0.1:8796',
+        target: process.env.WORLECO_API_TARGET || 'https://worldeco.danieljordan.de',
         changeOrigin: false
       }
     }
