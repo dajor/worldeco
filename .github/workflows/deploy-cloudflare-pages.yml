@@ -62,6 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch origin main --tags
+          git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch --prune origin '+refs/tags/*:refs/tags/*'
           git checkout -B main origin/main
 
       - name: Install dependencies
@@ -135,7 +136,17 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          npx -y wrangler@4.177.0 deploy --config wrangler.api.jsonc
+          for attempt in 1 2 3; do
+            if npx -y wrangler@4.177.0 deploy --config wrangler.api.jsonc; then
+              break
+            fi
+            if [ "$attempt" = "3" ]; then
+              echo "Worker deploy failed after 3 attempts" >&2
+              exit 1
+            fi
+            echo "Worker deploy attempt $attempt failed (connectivity?) – retrying in 12s" >&2
+            sleep 12
+          done
           for _ in $(seq 1 24); do
             if curl -sSf --connect-timeout 8 --max-time 15 https://worldeco.danieljordan.de/api/health | grep -q '"ok":true'; then
               echo "Leaderboard API route is live at https://worldeco.danieljordan.de/api/health"
@@ -157,7 +168,17 @@ jobs:
         run: |
           set -euo pipefail
           RELEASE_SHA="$(git rev-parse HEAD)"
-          npx -y wrangler@4.177.0 pages deploy dist --project-name worleco --branch main --commit-hash "$RELEASE_SHA" --commit-message "worldeco v${RELEASE_VERSION}"
+          for attempt in 1 2 3; do
+            if npx -y wrangler@4.177.0 pages deploy dist --project-name worleco --branch main --commit-hash "$RELEASE_SHA" --commit-message "worldeco v${RELEASE_VERSION}"; then
+              break
+            fi
+            if [ "$attempt" = "3" ]; then
+              echo "Pages deploy failed after 3 attempts" >&2
+              exit 1
+            fi
+            echo "Pages deploy attempt $attempt failed (connectivity?) – retrying in 12s" >&2
+            sleep 12
+          done
 
       - name: Verify live domain and exact SemVer
         timeout-minutes: 4
