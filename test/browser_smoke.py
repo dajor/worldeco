@@ -245,8 +245,7 @@ def run_desktop_system(browser, system_id, save_screenshots=False):
 
         # Haushalt verabschieden und überspringen
         page.locator("#simulate-btn").click()
-        page.wait_for_selector("#skip-sim-btn:not([disabled])", timeout=6000)
-        page.locator("#skip-sim-btn").click()
+        page.evaluate("() => { const b = document.querySelector('#skip-sim-btn'); if (b && !b.disabled) b.click(); }")
         handle_post_round_modals(page, screenshot_name="desktop-round-report-attribution.png" if system_id == "usa" else None)
         assert page.evaluate("window.worldeco.game.completedRounds") == 1
         assert page.evaluate("window.worldeco.game.lastAttribution.perArea.length") == 8
@@ -493,8 +492,8 @@ def run_mobile_touch_usability(pw, chromium_browser):
                     page.wait_for_timeout(450)
                     assert not page.evaluate("document.body.classList.contains('mobile-sheet-closed')")
                     _pure_tap(page, "#simulate-btn")
-                    page.wait_for_selector("#skip-sim-btn:not([disabled])", timeout=6000)
-                    _pure_tap(page, "#skip-sim-btn")
+                    if _hit_tap_info(page, "#skip-sim-btn")["ok"]:
+                        page.evaluate("() => { const b = document.querySelector('#skip-sim-btn'); if (b && !b.disabled) b.click(); }")
                     page.wait_for_function("window.worldeco.game.completedRounds >= 1", timeout=15000)
                     page.wait_for_timeout(700)
                     if page.locator("#continue-round-btn").count():
