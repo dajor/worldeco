@@ -2,11 +2,17 @@
   "name": "worleco-api",
   "main": "worker/index.js",
   "compatibility_date": "2026-09-25",
-  "workers_dev": true,
+  "workers_dev": false,
   "kv_namespaces": [
     {
       "binding": "WORLECO_KV",
       "id": "363fb9eeea76473284dea0d8ca6722c7"
+    }
+  ],
+  "routes": [
+    {
+      "pattern": "worldeco.danieljordan.de/api/*",
+      "zone_name": "danieljordan.de"
     }
   ]
 }

@@ -2,14 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_LB_API, resolveLeaderboardBase, postLeaderboardScore } from '../src/leaderboardApi.js';
 
-test('Produktions-Basis ist die sofort verfügbare Workers-API mit gültigem Zertifikat', () => {
-  assert.equal(DEFAULT_LB_API, 'https://worleco-api.c9n-community.workers.dev');
+test('Produktions-API läuft same-origin unter der bereits gültigen Spiel-Domain statt workers.dev', () => {
+  assert.equal(DEFAULT_LB_API, 'https://worldeco.danieljordan.de');
+  assert.equal(resolveLeaderboardBase({ hostname: 'worldeco.danieljordan.de', search: '' }), '');
 });
 
 test('Leaderboard API-Override ist nur auf Loopback und nur für lokale HTTP-Ziele erlaubt', () => {
-  assert.equal(resolveLeaderboardBase({ hostname: 'worldeco.danieljordan.de', search: '?lbApi=http://localhost:8796' }), DEFAULT_LB_API);
+  assert.equal(resolveLeaderboardBase({ hostname: 'worldeco.danieljordan.de', search: '?lbApi=http://localhost:8796' }), '');
+  assert.equal(resolveLeaderboardBase({ hostname: 'worldeco.danieljordan.de', search: '?lbApi=https://evil.example' }), '');
   assert.equal(resolveLeaderboardBase({ hostname: 'localhost', search: '?lbApi=http://localhost:8796' }), 'http://localhost:8796');
-  assert.equal(resolveLeaderboardBase({ hostname: 'localhost', search: '?lbApi=https://evil.example' }), DEFAULT_LB_API);
+  assert.equal(resolveLeaderboardBase({ hostname: 'localhost', search: '?lbApi=https://evil.example' }), '');
+  assert.equal(resolveLeaderboardBase({ hostname: 'localhost', search: '' }), '');
+  assert.equal(resolveLeaderboardBase({ hostname: 'abc.worleco.pages.dev', search: '' }), DEFAULT_LB_API);
 });
 
 test('Punktestand-POST sendet keine selbst gewählten Namen oder Scores mit und nutzt Bearer-Token', async () => {

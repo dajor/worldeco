@@ -1,20 +1,24 @@
 import { isLoopbackHost } from './auth.js';
 import { LEADERBOARD_BOARDS } from './leaderboardScore.js';
 
-export const DEFAULT_LB_API = 'https://worleco-api.c9n-community.workers.dev';
+export const DEFAULT_LB_API = 'https://worldeco.danieljordan.de';
 
 export function resolveLeaderboardBase({ hostname = '', search = '', sessionStorage: sessionStore = null } = {}) {
-  if (!isLoopbackHost(hostname)) return DEFAULT_LB_API;
-  const params = new URLSearchParams(search.startsWith('?') ? search : search ? `?${search}` : '');
-  const candidate = params.get('lbApi') || sessionStore?.getItem('worleco.lbApiBase') || '';
-  if (!candidate) return DEFAULT_LB_API;
-  try {
-    const url = new URL(candidate);
-    if (isLoopbackHost(url.hostname) && url.protocol === 'http:') {
-      sessionStore?.setItem('worleco.lbApiBase', url.origin);
-      return url.origin;
+  if (isLoopbackHost(hostname)) {
+    const params = new URLSearchParams(search.startsWith('?') ? search : search ? `?${search}` : '');
+    const candidate = params.get('lbApi') || sessionStore?.getItem('worleco.lbApiBase') || '';
+    if (candidate) {
+      try {
+        const url = new URL(candidate);
+        if (isLoopbackHost(url.hostname) && url.protocol === 'http:') {
+          sessionStore?.setItem('worleco.lbApiBase', url.origin);
+          return url.origin;
+        }
+      } catch { /* fall through to local relative proxy */ }
     }
-  } catch { /* ignore invalid override */ }
+    return '';
+  }
+  if (hostname === 'worldeco.danieljordan.de') return '';
   return DEFAULT_LB_API;
 }
 

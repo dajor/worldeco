@@ -15,5 +15,13 @@ function versionMetaPlugin() {
 }
 
 export default defineConfig({
-  plugins: [versionMetaPlugin()]
+  plugins: [versionMetaPlugin()],
+  server: {
+    proxy: {
+      '/api': {
+        target: process.env.WORLECO_API_TARGET || 'http://127.0.0.1:8796',
+        changeOrigin: false
+      }
+    }
+  }
 });
