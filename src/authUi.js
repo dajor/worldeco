@@ -226,8 +226,9 @@ export function installAuthUi({ openModal, closeModal, toast, onAfterAuth, onSta
       if (document.querySelector('.auth-gate-modal')) return;
       openAccountModal();
     });
+    const wantLoginParam = new URLSearchParams(globalThis.location?.search || '').get('login') === '1';
     const state = await auth.init();
-    if (state.localOnly) {
+    if (state.localOnly || (state.authenticated && !wantLoginParam)) {
       onAfterAuth?.(true, state);
     } else {
       openAuthGate({ initialMode: 'login', proceed: true });

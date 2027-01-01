@@ -39,6 +39,7 @@ export function normalizeScoreSubmission(body) {
     ...computed,
     systemId,
     countryId,
+    runId: typeof body.runId === 'string' && /^[a-zA-Z0-9_-]{8,80}$/.test(body.runId) ? body.runId : null,
     lq: computed.values[4],
     pol: computed.values[7],
     env: computed.values[2]

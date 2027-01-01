@@ -31,17 +31,19 @@ jobs:
       - self-hosted
       - macOS
       - local-mac
-    timeout-minutes: 15
+    timeout-minutes: 22
     permissions:
       contents: write
     steps:
       - name: Check out repository and tags
+        timeout-minutes: 4
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: true
 
       - name: Prepare local Node toolchain
+        timeout-minutes: 2
         shell: bash
         run: |
           set -euo pipefail
@@ -55,18 +57,21 @@ jobs:
           npm --version
 
       - name: Sync latest main and existing release tags
+        timeout-minutes: 3
         shell: bash
         run: |
           set -euo pipefail
-          git fetch origin main --tags
+          git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch origin main --tags
           git checkout -B main origin/main
 
       - name: Install dependencies
+        timeout-minutes: 5
         shell: bash
-        run: npm ci
+        run: npm ci --no-audit --no-fund
 
       - name: Bump semantic version
         id: version
+        timeout-minutes: 2
         shell: bash
         env:
           BUMP_KIND: ${{ inputs.bump || 'patch' }}
@@ -76,14 +81,40 @@ jobs:
           BUMP_EXTRA_TAGS="$TAGS" node scripts/bump-version.mjs --bump "$BUMP_KIND"
 
       - name: Run simulation tests
+        timeout-minutes: 5
         shell: bash
         run: npm test
 
       - name: Build production bundle with release version
+        timeout-minutes: 5
         shell: bash
         run: npm run build
 
+      - name: Run browser smoke tests before deploy
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY=""
+          if python3 -c 'import playwright' >/dev/null 2>&1; then
+            PY="python3"
+          else
+            for cand in "$HOME"/.pyenv/versions/*/bin/python3; do
+              if [ -x "$cand" ] && "$cand" -c 'import playwright' >/dev/null 2>&1; then
+                PY="$cand"
+                break
+              fi
+            done
+          fi
+          if [ -z "$PY" ]; then
+            echo "Python interpreter with Playwright not found on local Mac runner." >&2
+            exit 1
+          fi
+          echo "Using Python: $PY"
+          "$PY" test/browser_smoke.py
+
       - name: Commit release version and create local SemVer tag
+        timeout-minutes: 2
         shell: bash
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
@@ -95,7 +126,8 @@ jobs:
           git commit -m "chore(release): v${RELEASE_VERSION} [skip ci]"
           git tag -a "v${RELEASE_VERSION}" -m "worleco v${RELEASE_VERSION}"
 
-      - name: Deploy worleco leaderboard API Worker and wait for health
+      - name: Deploy worldeco leaderboard API Worker and wait for health
+        timeout-minutes: 6
         shell: bash
         env:
           CI: "true"
@@ -105,7 +137,7 @@ jobs:
           set -euo pipefail
           npx -y wrangler@4.177.0 deploy --config wrangler.api.jsonc
           for _ in $(seq 1 24); do
-            if curl -sSf -m 10 https://worldeco.danieljordan.de/api/health | grep -q '"ok":true'; then
+            if curl -sSf --connect-timeout 8 --max-time 15 https://worldeco.danieljordan.de/api/health | grep -q '"ok":true'; then
               echo "Leaderboard API route is live at https://worldeco.danieljordan.de/api/health"
               exit 0
             fi
@@ -115,6 +147,7 @@ jobs:
           exit 1
 
       - name: Deploy to Cloudflare Pages
+        timeout-minutes: 6
         shell: bash
         env:
           CI: "true"
@@ -124,9 +157,10 @@ jobs:
         run: |
           set -euo pipefail
           RELEASE_SHA="$(git rev-parse HEAD)"
-          npx -y wrangler@4.177.0 pages deploy dist --project-name worleco --branch main --commit-hash "$RELEASE_SHA" --commit-message "worleco v${RELEASE_VERSION}"
+          npx -y wrangler@4.177.0 pages deploy dist --project-name worleco --branch main --commit-hash "$RELEASE_SHA" --commit-message "worldeco v${RELEASE_VERSION}"
 
       - name: Verify live domain and exact SemVer
+        timeout-minutes: 4
         shell: bash
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
@@ -135,7 +169,7 @@ jobs:
           tmp_html="$(mktemp)"
           trap 'rm -f "$tmp_html"' EXIT
           for _ in $(seq 1 24); do
-            code="$(curl -sS -L -o "$tmp_html" -w '%{http_code}' "https://worldeco.danieljordan.de/?release=${RELEASE_VERSION}" || true)"
+            code="$(curl -sS -L --connect-timeout 8 --max-time 15 -o "$tmp_html" -w '%{http_code}' "https://worldeco.danieljordan.de/?release=${RELEASE_VERSION}" || true)"
             if [ "$code" = "200" ] && grep -q "name=\"app-version\" content=\"${RELEASE_VERSION}\"" "$tmp_html"; then
               echo "Live check passed: https://worldeco.danieljordan.de/ is version ${RELEASE_VERSION} (HTTP 200)"
               exit 0
@@ -143,15 +177,26 @@ jobs:
             sleep 5
           done
           echo "Live check failed for version ${RELEASE_VERSION}" >&2
-          cat "$tmp_html" | head -n 15 >&2
+          head -n 15 "$tmp_html" >&2 || true
           exit 1
 
       - name: Publish SemVer commit and tag back to main
+        timeout-minutes: 3
         shell: bash
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          git push origin HEAD:main
-          git push origin "refs/tags/v${RELEASE_VERSION}"
+          push_with_retry() {
+            for attempt in 1 2; do
+              if git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 push origin "$@"; then
+                return 0
+              fi
+              echo "git push attempt $attempt failed – retrying in 4s" >&2
+              sleep 4
+            done
+            return 1
+          }
+          push_with_retry HEAD:main
+          push_with_retry "refs/tags/v${RELEASE_VERSION}"
           echo "Published version ${RELEASE_VERSION} and tag v${RELEASE_VERSION} to GitHub."

@@ -1,12 +1,28 @@
 import { normalizeScoreSubmission, publicEntryView, BOARD_LABELS, LEADERBOARD_BOARDS } from '../src/leaderboardScore.js';
+import { createInitialState, VARIABLES } from '../src/simulation.js';
 
 const PRODUCTION_AUTH_URL = 'https://worldrace.danieljordan.de';
+const API_VERSION = 1;
 const userCache = new Map();
+
+const ROUND1_PLAUSIBILITY = {
+  usa: { min: [-3, -16, -12, -5, -14, -16, -5, -15], max: [31, 27, 18, 29, 29, 5, 5, 13] },
+  china: { min: [-3, -16, -8, -6, -13, -16, -5, -8], max: [25, 24, 18, 25, 18, 5, 5, 8] },
+  eu: { min: [-3, -10, -8, -3, -8, -8, -1, -6], max: [10, 11, 6, 8, 10, 4, 5, 7] },
+  klassik: { min: [-3, -13, -7, -4, -13, -16, -5, -12], max: [17, 19, 14, 14, 16, 5, 5, 7] }
+};
+const YEAR_STEP_CAP = [18, 24, 20, 18, 20, 14, 7, 16];
+const SAME_ROUND_CAP = [12, 10, 8, 10, 10, 6, 5, 10];
+const DAY_SECONDS = 86400;
 
 function cleanText(value, max = 24, fallback = '') {
   if (typeof value !== 'string') return fallback;
   const s = value.replace(/[<>\x00-\x1f\x7f]/g, '').trim().slice(0, max);
   return s || fallback;
+}
+
+function cleanRunId(value) {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{8,80}$/.test(value) ? value : null;
 }
 
 function isAllowedOrigin(origin) {
@@ -29,7 +45,8 @@ function corsHeaders(request) {
 }
 
 function jsonResponse(request, data, status = 200, extra = {}) {
-  return new Response(JSON.stringify(data), {
+  const payload = data && typeof data === 'object' && !Array.isArray(data) ? { apiVersion: API_VERSION, ...data } : data;
+  return new Response(JSON.stringify(payload), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
@@ -85,6 +102,46 @@ async function readBoard(kv, board, cached = true) {
   return (await kv.get(`lb:v1:${board}`, opts)) || { entries: [], updatedAt: 0 };
 }
 
+function withoutRanks(entries) {
+  return entries.map(({ rank, ...rest }) => rest);
+}
+
+function checkPlausibility(sub) {
+  if (sub.completedRounds < 1) return 'Mindestens eine abgeschlossene Runde ist für die Bestenliste nötig.';
+  if (sub.completedRounds === 1) {
+    const init = createInitialState(sub.countryId, { systemId: sub.systemId }).values;
+    const bounds = ROUND1_PLAUSIBILITY[sub.systemId] || ROUND1_PLAUSIBILITY.klassik;
+    for (let i = 0; i < 8; i++) {
+      const lo = Math.max(VARIABLES[i].min, init[i] + bounds.min[i]);
+      const hi = Math.min(VARIABLES[i].max, init[i] + bounds.max[i]);
+      if (sub.values[i] < lo || sub.values[i] > hi) {
+        return `Plausibilitätsprüfung: „${VARIABLES[i].name}“ (${sub.values[i]}) ist nach einer Runde nicht erreichbar.`;
+      }
+    }
+  }
+  return null;
+}
+
+async function checkRunProgress(kv, userId, sub) {
+  const runId = cleanRunId(sub.runId);
+  if (!runId) return { ok: true, runKey: null, prevRun: null };
+  const runKey = `lb:run:v1:${userId}:${runId}`;
+  const prevRun = await kv.get(runKey, { type: 'json' });
+  if (prevRun && Array.isArray(prevRun.values) && prevRun.values.length === 8) {
+    if (sub.completedRounds < prevRun.completedRounds) {
+      return { ok: false, status: 400, error: 'Plausibilitätsprüfung: Rundenverlauf liegt vor dem bereits gemeldeten Stand dieses Spiels.' };
+    }
+    const deltaRounds = sub.completedRounds - prevRun.completedRounds;
+    for (let i = 0; i < 8; i++) {
+      const limit = deltaRounds > 0 ? YEAR_STEP_CAP[i] * deltaRounds + 6 : SAME_ROUND_CAP[i];
+      if (Math.abs(sub.values[i] - prevRun.values[i]) > limit) {
+        return { ok: false, status: 400, error: `Plausibilitätsprüfung: Zu großer Sprung bei „${VARIABLES[i].name}“ gegenüber dem letzten Stand.` };
+      }
+    }
+  }
+  return { ok: true, runKey, prevRun };
+}
+
 async function recordSubmission(env, user, sub) {
   const kv = env.WORLECO_KV;
   const hourBucket = Math.floor(Date.now() / 3600000);
@@ -93,26 +150,32 @@ async function recordSubmission(env, user, sub) {
   if (used >= 30) return { ok: false, status: 429, error: 'Zu viele Bestenlisten-Meldungen – bitte später erneut versuchen.' };
   await kv.put(rateKey, String(used + 1), { expirationTtl: 4000 });
 
+  const plausibilityError = checkPlausibility(sub);
+  if (plausibilityError) return { ok: false, status: 400, error: plausibilityError };
+  const runCheck = await checkRunProgress(kv, user.id, sub);
+  if (!runCheck.ok) return runCheck;
+
   const now = Date.now();
   const cleanName = cleanText(user.displayName || user.username, 24, 'Spieler');
-  const targets = ['all', sub.systemId];
-  const uniqueTargets = Array.from(new Set(targets));
+  const uniqueTargets = Array.from(new Set(['all', sub.systemId]));
   const results = [];
   const writes = [];
 
   for (const board of uniqueTargets) {
     const current = await readBoard(kv, board, false);
-    const entries = Array.isArray(current.entries) ? current.entries.map(e => ({ ...e })) : [];
-    const idx = entries.findIndex(e => e.userId === user.id);
-    const prev = idx >= 0 ? entries[idx] : null;
-    const improved = !prev || sub.score > prev.score || (sub.score === prev.score && sub.completedRounds > prev.completedRounds);
-    const renamed = prev && prev.name !== cleanName;
-    let entry;
-    let rank = null;
-    let changed = false;
+    const prevTopEntries = Array.isArray(current.entries) ? current.entries.map(e => ({ ...e })) : [];
+    const inTopIdx = prevTopEntries.findIndex(e => e.userId === user.id);
+    const bestKey = `lb:best:v1:${board}:${user.id}`;
+    let baseBest = (await kv.get(bestKey, { type: 'json' })) || null;
+    if (!baseBest && inTopIdx >= 0) baseBest = prevTopEntries[inTopIdx];
 
+    const isNewPlayer = !baseBest;
+    const improved = !baseBest || sub.score > baseBest.score || (sub.score === baseBest.score && sub.completedRounds > baseBest.completedRounds);
+    const renamed = Boolean(baseBest && baseBest.name !== cleanName);
+
+    let bestEntry;
     if (improved) {
-      entry = {
+      bestEntry = {
         userId: user.id,
         name: cleanName,
         username: cleanText(user.username, 24, cleanName),
@@ -127,41 +190,59 @@ async function recordSubmission(env, user, sub) {
         status: sub.status,
         statusLabel: sub.statusLabel,
         achievedAt: now,
-        firstAchievedAt: prev?.firstAchievedAt || now,
+        firstAchievedAt: baseBest?.firstAchievedAt || now,
         lastPlayedAt: now
       };
-      if (idx >= 0) entries[idx] = entry; else entries.push(entry);
-      changed = true;
     } else {
-      entry = prev;
-      if (renamed) {
-        entry = { ...prev, name: cleanName };
-        entries[idx] = entry;
-        changed = true;
-      }
+      bestEntry = renamed ? { ...baseBest, name: cleanName } : { ...baseBest };
     }
 
-    const sortedAll = [...entries].sort(compareEntries);
-    const fullRank = sortedAll.findIndex(e => e.userId === user.id);
-    rank = fullRank >= 0 && fullRank < 100 ? fullRank + 1 : null;
-    entry = publicEntryView({ ...entry, rank });
+    if (improved || renamed) writes.push(kv.put(bestKey, JSON.stringify(bestEntry)));
 
-    if (changed) {
-      const capped = sortedAll.slice(0, 100).map((e, i) => ({ ...e, rank: i + 1 }));
+    const merged = inTopIdx >= 0 ? [...prevTopEntries] : [...prevTopEntries];
+    const existingMergedIdx = merged.findIndex(e => e.userId === user.id);
+    if (existingMergedIdx >= 0) merged[existingMergedIdx] = { ...bestEntry };
+    else merged.push({ ...bestEntry });
+
+    const sortedAll = [...merged].sort(compareEntries);
+    const fullIdx = sortedAll.findIndex(e => e.userId === user.id);
+    const rank = fullIdx >= 0 && fullIdx < 100 ? fullIdx + 1 : null;
+    const capped = sortedAll.slice(0, 100).map((e, i) => ({ ...e, rank: i + 1 }));
+
+    if (JSON.stringify(withoutRanks(capped)) !== JSON.stringify(withoutRanks(prevTopEntries))) {
       writes.push(kv.put(`lb:v1:${board}`, JSON.stringify({ entries: capped, updatedAt: now })));
-      if (idx < 0) {
-        const countRaw = await kv.get(`lb:count:v1:${board}`);
-        const count = (Number(countRaw) || entries.length - 1) + 1;
-        writes.push(kv.put(`lb:count:v1:${board}`, String(count)));
-      }
     }
 
-    results.push({ board, improved, entry, rank });
+    const countKey = `lb:count:v1:${board}`;
+    let uniquePlayers = Number(await kv.get(countKey)) || 0;
+    if (isNewPlayer) {
+      uniquePlayers = Math.max(uniquePlayers, prevTopEntries.length) + 1;
+      writes.push(kv.put(countKey, String(uniquePlayers)));
+    } else {
+      uniquePlayers = Math.max(uniquePlayers, prevTopEntries.length);
+    }
+
+    results.push({ board, improved, entry: publicEntryView({ ...bestEntry, rank }), rank, newPlayer: isNewPlayer, uniquePlayers });
+  }
+
+  if (runCheck.runKey) {
+    const prev = runCheck.prevRun;
+    if (!prev || sub.completedRounds >= (prev.completedRounds || 0)) {
+      writes.push(kv.put(runCheck.runKey, JSON.stringify({ completedRounds: sub.completedRounds, values: sub.values, ts: now }), { expirationTtl: 14 * DAY_SECONDS }));
+    }
   }
 
   if (writes.length) await Promise.all(writes);
   const allResult = results.find(r => r.board === 'all') || results[0];
-  return { ok: true, improved: allResult.improved, entry: allResult.entry, rank: allResult.rank, boards: results.map(r => ({ board: r.board, label: BOARD_LABELS[r.board], improved: r.improved, rank: r.rank })) };
+  return {
+    ok: true,
+    improved: allResult.improved,
+    entry: allResult.entry,
+    rank: allResult.rank,
+    newPlayer: allResult.newPlayer,
+    uniquePlayers: allResult.uniquePlayers,
+    boards: results.map(r => ({ board: r.board, label: BOARD_LABELS[r.board], improved: r.improved, rank: r.rank, newPlayer: r.newPlayer, uniquePlayers: r.uniquePlayers, entry: r.entry }))
+  };
 }
 
 export default {

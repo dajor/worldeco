@@ -39,7 +39,8 @@ export async function postLeaderboardScore(game, token, { base = DEFAULT_LB_API,
       completedRounds: game.completedRounds,
       status: game.status,
       systemId: game.systemId || 'klassik',
-      countryId: game.countryId || 'kybernetien'
+      countryId: game.countryId || 'kybernetien',
+      runId: typeof game.runId === 'string' ? game.runId : undefined
     })
   });
   const data = await res.json().catch(() => ({}));

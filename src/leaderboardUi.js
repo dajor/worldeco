@@ -27,6 +27,32 @@ function systemBadge(systemId) {
   return `<span class="lb-system-badge" style="color:${s.color};background:${s.color}16;border-color:${s.color}35">${s.label}</span>`;
 }
 
+export function mergeBoardEntries(prev, b, now = Date.now()) {
+  const prevEntries = Array.isArray(prev?.entries) ? prev.entries : [];
+  const incoming = b?.entry && typeof b.entry === 'object' ? b.entry : null;
+  const base = prev || { board: b.board, label: BOARD_LABELS[b.board] || b.board, entries: [], uniquePlayers: 0, updatedAt: 0 };
+  const byId = new Map();
+  for (const e of prevEntries) if (e && e.userId) byId.set(e.userId, e);
+  if (incoming && incoming.userId) {
+    const existing = byId.get(incoming.userId);
+    byId.set(incoming.userId, { ...(existing || {}), ...incoming });
+  }
+  const entries = sortEntries([...byId.values()]).map((e, i) => ({ ...e, rank: i + 1 })).slice(0, 100);
+  const prevUnique = Number(base.uniquePlayers) || 0;
+  const uniquePlayers = typeof b.uniquePlayers === 'number'
+    ? b.uniquePlayers
+    : Math.max(prevUnique, byId.size, prevUnique + (b.newPlayer ? 1 : 0));
+  const myEntry = incoming || base.myEntry || null;
+  return { ...base, entries, myEntry, uniquePlayers, updatedAt: now };
+}
+
+export function gameOwnedByAuthUser(game, authState) {
+  if (!game || !authState?.authenticated || !authState.user?.id) return false;
+  if (game.saveScope) return game.saveScope === `user_${authState.user.id}`;
+  if (game.ownerId != null) return String(game.ownerId) === String(authState.user.id);
+  return false;
+}
+
 export function installLeaderboardUi({ openModal, closeModal, toast, getGame, getAuth, isStarted, openSystemIntro, openAuthGate }) {
   const lbBase = resolveLeaderboardBase({ hostname: globalThis.location.hostname, search: globalThis.location.search, sessionStorage: globalThis.sessionStorage });
   let activeBoard = 'all';
@@ -62,16 +88,9 @@ export function installLeaderboardUi({ openModal, closeModal, toast, getGame, ge
   }
 
   function mergeSubmitResult(res) {
-    const myUser = currentAuthUser();
     for (const b of res.boards || []) {
-      const prev = cache.get(b.board) || { board: b.board, label: BOARD_LABELS[b.board], entries: [], uniquePlayers: 0, updatedAt: 0 };
-      const entry = { ...b.entry, rank: undefined };
-      let entries = (prev.entries || []).filter(e => e.userId !== entry.userId);
-      if (b.rank !== null && b.rank !== undefined) entries = [...entries, entry];
-      entries = sortEntries(entries).map((e, i) => ({ ...e, rank: i + 1 })).slice(0, 100);
-      cache.set(b.board, { ...prev, entries, uniquePlayers: Math.max(prev.uniquePlayers || 0, b.improved ? (prev.uniquePlayers || 0) : (prev.uniquePlayers || 0)), updatedAt: Date.now() });
+      cache.set(b.board, mergeBoardEntries(cache.get(b.board), b));
     }
-    void myUser;
   }
 
   function renderBoardBody() {
@@ -130,6 +149,7 @@ export function installLeaderboardUi({ openModal, closeModal, toast, getGame, ge
         <h3>Noch kein Eintrag in „${esc(BOARD_LABELS[activeBoard])}“</h3>
         <p>Die Bestenliste wartet auf die erste Regierung. Melde dich mit deinem World-Race-Konto an – nach der ersten gespielten Runde kannst du deinen Punktestand melden, und am Ende jeder Runde trägt sich der Bestwert automatisch ein.</p>
       </div>`}
+      ${me && data?.myEntry && data.myEntry.userId === me.id && !allEntries.some(e => e.userId === me.id) ? `<div class="lb-inline-warning" style="margin-top:10px">Dein persönlicher Bestwert: <b>${data.myEntry.score}</b> Punkte (${esc(data.myEntry.statusLabel || '')}) – außerhalb der Top 100.</div>` : ''}
       <div class="lb-meta-row"><span><b>${data?.uniquePlayers ?? allEntries.length}</b> Spieler in dieser Liste · Top ${allEntries.length} angezeigt</span><span>Bestwert pro Spieler und Liste</span></div>`;
   }
 
@@ -148,9 +168,14 @@ export function installLeaderboardUi({ openModal, closeModal, toast, getGame, ge
     const authState = getAuth()?.snapshot?.();
     const game = getGame();
     if (submitBtn) {
-      const canSubmit = Boolean(isStarted() && authState?.authenticated && game.completedRounds >= 1);
+      const owns = gameOwnedByAuthUser(game, authState);
+      const canSubmit = Boolean(isStarted() && owns && game.completedRounds >= 1);
       submitBtn.disabled = !canSubmit;
-      submitBtn.title = !authState?.authenticated ? 'Zum Melden deines Punktestands bitte anmelden' : game.completedRounds < 1 ? 'Nach der ersten abgeschlossenen Runde verfügbar' : 'Aktuellen Punktestand an die Cloud-Bestenliste melden';
+      submitBtn.title = !authState?.authenticated
+        ? 'Zum Melden deines Punktestands bitte anmelden'
+        : !owns
+          ? 'Diese Amtszeit gehört zu einem anderen Konto oder dem lokalen Spiel'
+          : game.completedRounds < 1 ? 'Nach der ersten abgeschlossenen Runde verfügbar' : 'Aktuellen Punktestand an die Cloud-Bestenliste melden';
     }
   }
 
@@ -166,6 +191,12 @@ export function installLeaderboardUi({ openModal, closeModal, toast, getGame, ge
     if (!game || game.completedRounds < 1) {
       if (manual) statusNote = 'Schließe zuerst mindestens eine Runde ab, damit ein Punktestand entsteht.';
       renderShellState();
+      return null;
+    }
+    if (!gameOwnedByAuthUser(game, authState)) {
+      statusNote = 'Diese Amtszeit wurde unter einem anderen Konto oder lokal begonnen und wird nicht in das aktive Konto eingetragen.';
+      renderShellState();
+      if (manual) toast(statusNote, 'warn');
       return null;
     }
     const modal = document.querySelector('.leaderboard-modal');
@@ -230,7 +261,8 @@ export function installLeaderboardUi({ openModal, closeModal, toast, getGame, ge
     const authState = getAuth()?.snapshot?.();
     const game = getGame();
     if (!isStarted() || !authState?.authenticated || !authState.token || !game || game.completedRounds < 1) return;
-    const sig = `${game.completedRounds}|${JSON.stringify(game.values)}|${game.status}`;
+    if (!gameOwnedByAuthUser(game, authState)) return;
+    const sig = `${game.runId || game.saveScope || ''}|${game.completedRounds}|${JSON.stringify(game.values)}|${game.status}`;
     if (sig === lastAutoSignature || autoInFlight) return;
     autoInFlight = true;
     try {
