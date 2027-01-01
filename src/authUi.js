@@ -128,6 +128,11 @@ export function installAuthUi({ openModal, closeModal, toast, onAfterAuth, onSta
       onMount(modal) {
         applyModeUi(modal, mode);
         modal.querySelectorAll('[data-auth-mode]').forEach(btn => btn.addEventListener('click', () => applyModeUi(modal, btn.dataset.authMode)));
+        modal.querySelectorAll('input').forEach(inp => inp.addEventListener('focus', () => {
+          setTimeout(() => {
+            if (document.activeElement === inp && modal.isConnected) inp.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          }, 320);
+        }));
         const submitPassword = () => {
           const u = modal.querySelector('#auth-username').value;
           const p = modal.querySelector('#auth-password').value;

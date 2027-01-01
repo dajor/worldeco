@@ -370,9 +370,10 @@ export class EcoWorld {
     this.insets = { ...this.insets, ...insets };
     const usableW = Math.max(280, this.width - this.insets.left - this.insets.right);
     const usableH = Math.max(240, this.height - this.insets.top - this.insets.bottom);
-    const z = clamp(Math.min(usableW / 2460, usableH / 1470), 0.12, 0.58);
-    const centerIso = iso(845, 660, 0);
-    this.homeCam = { x: centerIso.x, y: centerIso.y - 18, zoom: z };
+    const narrow = this.width <= 820 || (this.width <= 1000 && this.height <= 560);
+    const z = narrow ? clamp(Math.min(usableW / 1150, usableH / 1200), 0.3, 0.62) : clamp(Math.min(usableW / 2460, usableH / 1470), 0.12, 0.58);
+    const centerIso = iso(narrow ? 880 : 845, narrow ? 645 : 660, 0);
+    this.homeCam = { x: centerIso.x, y: centerIso.y - (narrow ? 10 : 18), zoom: z };
     this.targetCam = { ...this.homeCam };
   }
 
@@ -510,8 +511,9 @@ export class EcoWorld {
       if (b.varIndex === undefined) continue;
       const corners = [this.worldToScreen(b.x - 6, b.y - 6, b.h), this.worldToScreen(b.x + b.w + 6, b.y - 6, b.h), this.worldToScreen(b.x + b.w + 6, b.y + b.d + 6, b.h), this.worldToScreen(b.x - 6, b.y + b.d + 6, b.h)];
       const groundBottom = this.worldToScreen(b.x + b.w / 2, b.y + b.d / 2, 0);
-      const minX = Math.min(...corners.map(c => c.x)) - 5, maxX = Math.max(...corners.map(c => c.x)) + 5;
-      const minY = Math.min(...corners.map(c => c.y)) - 5, maxY = Math.max(groundBottom.y, ...corners.map(c => c.y)) + 5;
+      const pad = (this.width <= 820 || (this.width <= 1000 && this.height <= 560)) ? 11 : 5;
+      const minX = Math.min(...corners.map(c => c.x)) - pad, maxX = Math.max(...corners.map(c => c.x)) + pad;
+      const minY = Math.min(...corners.map(c => c.y)) - pad, maxY = Math.max(groundBottom.y, ...corners.map(c => c.y)) + pad;
       if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) return b;
     }
     return null;
@@ -1738,7 +1740,7 @@ export class EcoWorld {
 
   updatePins() {
     if (!this.pinElements) return;
-    const mobile = this.width <= 820;
+    const mobile = this.width <= 820 || (this.width <= 1000 && this.height <= 560);
     const fullW = mobile ? 54 : 134;
     const fullH = 36;
     const compactW = mobile ? 30 : 33;
@@ -1763,9 +1765,11 @@ export class EcoWorld {
     for (const item of items) {
       const { el, x, y } = item;
       const minX = (this.insets?.left || 0) + 26;
-      const maxX = this.width - (this.insets?.right || 0) - 26;
+      const maxX = this.width - (mobile ? 62 : (this.insets?.right || 0) + 26);
+      const bottomSafe = mobile ? this.height - 70 : this.height - 24;
       const clampedX = Math.max(minX, Math.min(maxX, x));
-      const baseVisible = this.labelsVisible && !this.pinsHidden && maxX > minX && clampedX > 16 && clampedX < this.width - 16 && y > 24 && y < this.height - 16;
+      const clampedY = Math.min(bottomSafe, y);
+      const baseVisible = this.labelsVisible && !this.pinsHidden && maxX > minX && clampedX > 16 && clampedX < this.width - 16 && clampedY > 28;
       if (!baseVisible) {
         el.style.display = 'none';
         continue;
@@ -1773,17 +1777,17 @@ export class EcoWorld {
       const nudges = item.selected || item.hovered ? [0, -40, 40, -78, 78] : item.priority === 2 ? [0, -38, 38] : [0];
       let chosen = null;
       for (const dy of nudges) {
-        const cx = clampedX, cy = y + dy;
+        const cx = clampedX, cy = Math.min(bottomSafe, y + dy);
         const hit = placed.some(b => overlaps(cx, cy, fullW, fullH, b.x, b.y, b.w, b.h));
         if (!hit) { chosen = { cx, cy, compact: false, hide: false }; break; }
       }
       if (!chosen) {
         if (item.selected || item.hovered) {
           const dy = -84 - (item.priority * 10);
-          chosen = { cx: clampedX, cy: y + dy, compact: false, hide: false };
+          chosen = { cx: clampedX, cy: Math.min(bottomSafe, y + dy), compact: false, hide: false };
         } else {
-          const compactHit = placed.some(b => overlaps(clampedX, y, compactW, compactH, b.x, b.y, b.w, b.h));
-          chosen = compactHit && this.cam.zoom < 0.5 ? { hide: true } : { cx: clampedX, cy: y, compact: true, hide: false };
+          const compactHit = placed.some(b => overlaps(clampedX, clampedY, compactW, compactH, b.x, b.y, b.w, b.h));
+          chosen = compactHit && this.cam.zoom < 0.38 ? { hide: true } : { cx: clampedX, cy: clampedY, compact: true, hide: false };
         }
       }
 

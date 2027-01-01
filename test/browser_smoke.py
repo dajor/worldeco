@@ -398,6 +398,151 @@ def run_mobile_layout(pw, chromium_browser):
         wk.close()
 
 
+def _hit_tap_info(page, sel):
+    return page.evaluate("""(sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return { ok: false, reason: 'missing' };
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return { ok: false, reason: 'zero-size' };
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      const hit = document.elementFromPoint(cx, cy);
+      return { ok: Boolean(hit && (hit === el || el.contains(hit))) && r.top >= 0 && r.bottom <= window.innerHeight, x: cx, y: cy };
+    }""", sel)
+
+
+def _pure_tap(page, sel):
+    info = _hit_tap_info(page, sel)
+    assert info['ok'], f"Pure touch tap not possible on {sel}: {info}"
+    page.touchscreen.tap(info['x'], info['y'])
+
+
+def _scroll_in_container(page, sel):
+    page.evaluate("""(sel) => {
+      const b = document.querySelector(sel);
+      const c = b.closest('.intro-countries, .auth-body, .policy-scroll, .modal-body, .lb-body') || b.closest('.modal');
+      if (!c) return;
+      const cr = c.getBoundingClientRect(), r = b.getBoundingClientRect();
+      c.scrollTop += (r.top - (cr.top + cr.height / 2));
+    }""", sel)
+    page.wait_for_timeout(180)
+
+
+def run_mobile_touch_usability(pw, chromium_browser):
+    webkit_browser = None
+    try:
+        webkit_browser = pw.webkit.launch()
+    except Exception:
+        webkit_browser = None
+
+    engines = [("chromium-touch", chromium_browser)]
+    if webkit_browser is not None:
+        engines.append(("webkit-touch", webkit_browser))
+
+    try:
+        for name, browser in engines:
+            for W, H, landscape in [(390, 844, False), (844, 390, True)]:
+                ctx = browser.new_context(viewport={"width": W, "height": H}, is_mobile=True, has_touch=True, device_scale_factor=2, locale="de-DE")
+                ctx.route("**/*", combined_router)
+                page = ctx.new_page()
+                errors = attach_error_collectors(page)
+                try:
+                    page.goto(BASE_URL, wait_until="domcontentloaded")
+                    page.wait_for_selector("#auth-local")
+                    page.wait_for_timeout(400)
+                    _scroll_in_container(page, "#auth-local")
+                    _pure_tap(page, "#auth-local")
+                    page.wait_for_selector(".intro-modal", timeout=8000)
+                    page.wait_for_timeout(400)
+                    assert page.evaluate("getComputedStyle(document.querySelector('.intro-countries')).overflowY") == "auto"
+
+                    if name == "chromium-touch" and not landscape:
+                        cdp = ctx.new_cdp_session(page)
+                        before = page.evaluate("document.querySelector('.intro-countries').scrollTop")
+                        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": W/2, "y": 640}]})
+                        for step in range(1, 9):
+                            cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": W/2, "y": 640 - step*28}]})
+                            page.wait_for_timeout(18)
+                        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+                        page.wait_for_timeout(250)
+                        after = page.evaluate("document.querySelector('.intro-countries').scrollTop")
+                        assert after > before, f"Touch swipe did not scroll intro ({before} -> {after})"
+
+                    # Start China via pure touch coordinates, then reopen model dialog and start EU
+                    for target_sys in ("china", "eu"):
+                        _scroll_in_container(page, f'[data-start-system="{target_sys}"]')
+                        _pure_tap(page, f'[data-start-system="{target_sys}"]')
+                        page.wait_for_function("window.worldeco.started === true", timeout=8000)
+                        assert page.evaluate("window.worldeco.game.systemId") == target_sys
+                        page.wait_for_timeout(700)
+                        if target_sys == "china":
+                            _pure_tap(page, "#open-countries-btn")
+                            page.wait_for_selector(".intro-modal")
+                            page.wait_for_timeout(300)
+
+                    assert "mobile-sheet-closed" in page.evaluate("document.body.className")
+                    if not landscape:
+                        page.evaluate("window.worldeco.world.resetCamera(true)")
+                        page.wait_for_timeout(150)
+                        z = page.evaluate("window.worldeco.world.cam.zoom")
+                        assert z >= 0.28, f"Mobile home zoom too small: {z}"
+                    else:
+                        tb = page.evaluate("() => { const r = document.querySelector('.map-toolbar').getBoundingClientRect(); return { b: r.bottom, t: r.top, h: innerHeight }; }")
+                        assert tb["b"] <= H and tb["t"] >= 0, f"Landscape map toolbar out of viewport: {tb}"
+
+                    _pure_tap(page, "#mobile-policy-peek")
+                    page.wait_for_timeout(450)
+                    assert not page.evaluate("document.body.classList.contains('mobile-sheet-closed')")
+                    _pure_tap(page, "#simulate-btn")
+                    page.wait_for_selector("#skip-sim-btn:not([disabled])", timeout=6000)
+                    _pure_tap(page, "#skip-sim-btn")
+                    page.wait_for_function("window.worldeco.game.completedRounds >= 1", timeout=15000)
+                    page.wait_for_timeout(700)
+                    if page.locator("#continue-round-btn").count():
+                        _scroll_in_container(page, "#continue-round-btn")
+                        _pure_tap(page, "#continue-round-btn")
+                        page.wait_for_timeout(300)
+                    if page.locator(".event-modal").count():
+                        idx = page.evaluate("() => [...document.querySelectorAll('[data-event-choice]')].findIndex(x => !x.disabled)")
+                        assert idx >= 0
+                        _scroll_in_container(page, f'[data-event-choice="{idx}"]')
+                        _pure_tap(page, f'[data-event-choice="{idx}"]')
+                        page.wait_for_timeout(350)
+                    assert page.evaluate("window.worldeco.game.completedRounds") == 1
+                    assert page.evaluate("document.body.classList.contains('mobile-sheet-closed')"), "Sheet not closed after round/event flow"
+
+                    _pure_tap(page, "#leaderboard-btn")
+                    page.wait_for_selector(".leaderboard-modal")
+                    page.wait_for_timeout(600)
+                    fb = page.evaluate("() => { const r = document.querySelector('#lb-refresh').getBoundingClientRect(); return r.bottom; }")
+                    vh = page.evaluate("() => window.visualViewport ? window.visualViewport.height : window.innerHeight")
+                    assert fb <= vh, f"Leaderboard footer below visible viewport: {fb} > {vh}"
+                    close_info = page.evaluate("() => { const r = document.querySelector('.lb-close-dark').getBoundingClientRect(); return { x: r.left+r.width/2, y: r.top+r.height/2 }; }")
+                    page.touchscreen.tap(close_info["x"], close_info["y"])
+                    page.wait_for_timeout(250)
+                    assert page.locator(".leaderboard-modal").count() == 0
+
+                    # Simulated iOS keyboard height constraint
+                    page.evaluate("window.worldeco.openAuthGate({ proceed: false })")
+                    page.wait_for_selector(".auth-gate-modal")
+                    page.evaluate("document.documentElement.style.setProperty('--vvh', '430px')")
+                    page.wait_for_timeout(150)
+                    _scroll_in_container(page, "#auth-local")
+                    bottom = page.evaluate("() => document.querySelector('#auth-local').getBoundingClientRect().bottom")
+                    assert bottom <= 432, f"#auth-local unreachable with simulated keyboard: {bottom}"
+
+                    unexpected = [e for e in errors if "status of 401" not in e and "Unauthorized" not in e]
+                    assert not unexpected, f"{name} {W}x{H} errors: {unexpected}"
+                    print(f"[OK] Pure-Touch-Test {name} {W}x{H}: Intro-Scroll, China/EU-Start, Sheet, 1 Runde+Event, Sheet-zu, Bestenliste, Tastatur-Layout")
+                finally:
+                    ctx.close()
+    finally:
+        if webkit_browser is not None:
+            try:
+                webkit_browser.close()
+            except Exception:
+                pass
+
+
 def wait_for_server(proc, timeout_s=30):
     deadline = time.time() + timeout_s
     while time.time() < deadline:
@@ -436,6 +581,7 @@ def main():
                     run_desktop_system(browser, sid, save_screenshots=(sid == "usa"))
                 run_login_and_reload(browser)
                 run_mobile_layout(p, browser)
+                run_mobile_touch_usability(p, browser)
             finally:
                 browser.close()
         print("ALLE BROWSER-SMOKE-TESTS ERFOLGREICH.")

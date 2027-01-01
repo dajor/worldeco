@@ -213,14 +213,19 @@ const networkView = new NetworkView($('#network-view'), {
   }
 });
 
+function isCompactViewport() {
+  return window.matchMedia('(max-width: 820px), (max-height: 560px) and (max-width: 1000px)').matches;
+}
 function computeInsets() {
   if (cinemaMode) return { left: 0, right: 0, top: 20, bottom: 70 };
   if (!started) return { left: 0, right: 0, top: 0, bottom: 0 };
   const w = window.innerWidth;
-  if (w <= 820) {
+  if (isCompactViewport()) {
     const sheetClosed = document.body.classList.contains('mobile-sheet-closed');
     const sheetH = $('#policy-panel').offsetHeight || 360;
-    return { left: 6, right: 6, top: 56, bottom: sheetClosed ? 62 : Math.min(window.innerHeight * 0.66, sheetH) + 10 };
+    const vvh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    const usableH = Math.min(window.innerHeight, vvh);
+    return { left: 6, right: 6, top: 58, bottom: sheetClosed ? 84 : Math.min(usableH * 0.68, sheetH) + 16 };
   }
   return {
     left: leftCollapsed ? 14 : $('#left-hud').offsetWidth + 28,
@@ -236,10 +241,31 @@ function refreshInsets(resetHome = false) {
   else world.insets = ins;
 }
 
+let wasCompactViewport = isCompactViewport();
 window.addEventListener('resize', () => {
+  const compactNow = isCompactViewport();
+  if (compactNow !== wasCompactViewport) {
+    wasCompactViewport = compactNow;
+    if (compactNow) document.body.classList.add('mobile-sheet-closed');
+    else document.body.classList.remove('mobile-sheet-closed');
+  }
   world.resize();
   refreshInsets(false);
 });
+
+function updateVisualViewportVars() {
+  const vv = window.visualViewport;
+  const h = vv ? vv.height : window.innerHeight;
+  const top = vv ? vv.offsetTop : 0;
+  document.documentElement.style.setProperty('--vvh', `${Math.round(h)}px`);
+  document.documentElement.style.setProperty('--vvo', `${Math.round(top)}px`);
+  refreshInsets(false);
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', updateVisualViewportVars);
+  window.visualViewport.addEventListener('scroll', updateVisualViewportVars);
+}
+updateVisualViewportVars();
 
 function buildStaticHud() {
   const areaRoot = $('#areas-list');
@@ -376,8 +402,9 @@ function applyDraftStep(idx, dir) {
 }
 
 function handleAreaOpen(index) {
-  if (DIRECT_VARS.includes(index) && window.innerWidth <= 820) {
-    setMobileSheet(false);
+  if (isCompactViewport()) {
+    $('#left-hud').classList.remove('mobile-open');
+    if (DIRECT_VARS.includes(index)) setMobileSheet(false);
   }
   openAreaModal(index);
 }
@@ -536,7 +563,7 @@ function setTicker(title, text) {
 }
 
 function setMobileSheet(open) {
-  if (window.innerWidth > 820) {
+  if (!isCompactViewport()) {
     policyCollapsed = !open;
     $('#policy-panel').classList.toggle('collapsed', policyCollapsed);
     const peek = $('#mobile-policy-peek');
@@ -720,7 +747,7 @@ function startNewGame(countryId, options = game.options) {
   $('#policy-panel').classList.remove('collapsed');
   $('#restore-left-btn').hidden = false;
   $('#mobile-policy-peek').hidden = true;
-  if (window.innerWidth <= 820) document.body.classList.add('mobile-sheet-closed');
+  if (isCompactViewport()) document.body.classList.add('mobile-sheet-closed');
   else document.body.classList.remove('mobile-sheet-closed');
   setNetworkOpen(false);
   closeModal(false);
@@ -752,7 +779,7 @@ function resumeSavedGame(raw) {
   $('#left-hud').classList.remove('collapsed', 'mobile-open');
   $('#policy-panel').classList.remove('collapsed');
   $('#restore-left-btn').hidden = false;
-  if (window.innerWidth <= 820) document.body.classList.add('mobile-sheet-closed');
+  if (isCompactViewport()) document.body.classList.add('mobile-sheet-closed');
   closeModal(false);
   setNetworkOpen(false);
   world.resize();
@@ -1363,6 +1390,7 @@ function openEventModal() {
         const entry = game.eventLog[0];
         setTicker(entry.title, `Ihre Entscheidung: ${entry.choice}. ${entry.note}`);
         closeModal(false);
+        if (isCompactViewport()) setMobileSheet(false);
         renderAll();
         saveGame();
         sound.chime();
@@ -1523,7 +1551,7 @@ function openRoundReportModal(result) {
       modal.querySelectorAll('[data-attr-open-area]').forEach(btn => btn.addEventListener('click', () => openAreaModal(Number(btn.dataset.attrOpenArea), true)));
       modal.querySelector('#continue-round-btn').addEventListener('click', () => {
         closeModal(true);
-        if (!game.pendingEvent) setMobileSheet(window.innerWidth > 820);
+        setMobileSheet(!isCompactViewport());
       });
       modal.querySelector('#report-network-btn').addEventListener('click', () => {
         closeModal(false); setNetworkOpen(true);
@@ -1613,7 +1641,7 @@ function openParadiseModal() {
         game = continueAfterParadise(game);
         game.paradiseAcknowledged = true;
         closeModal(false); renderAll(); saveGame();
-        setMobileSheet(window.innerWidth > 820);
+        setMobileSheet(!isCompactViewport());
         toast('Selbstregulation überlassen Sie nicht allein – die Amtszeit geht weiter.', 'good');
         if (game.pendingEvent) openEventModal();
       });
@@ -1684,12 +1712,12 @@ function bindControls() {
   updateSoundIcon();
 
   $('#collapse-left-btn').addEventListener('click', () => {
-    if (window.innerWidth <= 820) $('#left-hud').classList.remove('mobile-open');
+    if (isCompactViewport()) $('#left-hud').classList.remove('mobile-open');
     else { leftCollapsed = true; $('#left-hud').classList.add('collapsed'); $('#restore-left-btn').hidden = false; }
     refreshInsets(false);
   });
   $('#restore-left-btn').addEventListener('click', () => {
-    if (window.innerWidth <= 820) $('#left-hud').classList.toggle('mobile-open');
+    if (isCompactViewport()) $('#left-hud').classList.toggle('mobile-open');
     else { leftCollapsed = false; $('#left-hud').classList.remove('collapsed'); }
     refreshInsets(false);
   });
@@ -1988,6 +2016,7 @@ function executeSpecialAction(actionId, payload = {}) {
   world.flashImpact(trace, game.values);
   setTicker(game.lastSystemAction.title, game.lastSystemAction.detail);
   closeModal(false);
+  if (isCompactViewport()) setMobileSheet(false);
   renderAll();
   saveGame();
   sound.chime();
@@ -2038,7 +2067,7 @@ function showBuildingCard(b) {
 function hideBuildingCard(clearSelection = false) {
   buildingCardTarget = null;
   $('#building-card').hidden = true;
-  if (!window.innerWidth || window.innerWidth > 820) $('#map-hint').style.display = '';
+  if (!isCompactViewport()) $('#map-hint').style.display = '';
   else $('#map-hint').style.display = '';
   if (clearSelection && typeof world !== 'undefined') world.selectedBuilding = null;
 }
