@@ -577,7 +577,7 @@ function openIntro(fromGame = false) {
       <div class="intro-brand-row">
         <div>
           <span class="eyebrow light">KYBERNETISCHE SIMULATION · DREI POLITISCHE SYSTEME</span>
-          <h1 class="intro-title">worleco <span>Welche Machtform regiert?</span></h1>
+          <h1 class="intro-title">worldeco <span>Welche Machtform regiert?</span></h1>
           <p class="intro-subtitle">Spielen Sie USA, China oder Europa mit ihren eigenen politischen Stärken, Nachteilen und Sonderaktionen. Jede Machtform hat echte Vorteile – und andere Mechanismen, mit denen sie scheitern kann.</p>
         </div>
         <span class="intro-badge">v${appMeta.version} · 3 Systeme</span>
@@ -587,7 +587,7 @@ function openIntro(fromGame = false) {
       ${saved ? `<div class="saved-game-bar"><div><b>Gespeicherter Spielstand</b><p>${savedLabel} · Runde ${saved.round} · lokal gespeichert</p></div><button type="button" class="btn secondary" data-resume-saved>${icon('play', 15)} Fortsetzen</button></div>` : ''}
       <div class="section-kicker-row"><h3>Wählen Sie Ihr politisches Modell</h3><span class="eyebrow">Jedes System hat echte Vorteile</span></div>
       <div class="system-choice-grid">${['usa', 'china', 'eu'].map(systemChoiceCardHtml).join('')}</div>
-      <div class="classic-mode-bar"><span><b>worleco Klassik</b> mit Original-Regeln – in Kybernetien, Kybinnien oder Kyborien.</span><button type="button" class="btn ghost tiny" id="toggle-classic-btn">Klassik anzeigen</button></div>
+      <div class="classic-mode-bar"><span><b>worldeco Klassik</b> mit Original-Regeln – in Kybernetien, Kybinnien oder Kyborien.</span><button type="button" class="btn ghost tiny" id="toggle-classic-btn">Klassik anzeigen</button></div>
       <div class="country-choice-grid classic-choice-grid" id="classic-grid" hidden>${classicCards}</div>
     </div>
     <div class="intro-options">
@@ -896,11 +896,11 @@ function openHistoryModal(returnCallback = null) {
         $('#history-chart-wrap').innerHTML = historyChartSvg(game.history, [...visibleSeries]);
       }));
       modal.querySelector('#export-game-btn').addEventListener('click', () => {
-        downloadBlob(new Blob([JSON.stringify(game, null, 2)], { type: 'application/json' }), `worleco-${game.countryId}-runde-${game.completedRounds}.json`);
+        downloadBlob(new Blob([JSON.stringify(game, null, 2)], { type: 'application/json' }), `worldeco-${game.countryId}-runde-${game.completedRounds}.json`);
         toast('Spielstand als JSON exportiert');
       });
       modal.querySelector('#export-png-btn').addEventListener('click', () => {
-        worldCanvas.toBlob(blob => { if (blob) downloadBlob(blob, `worleco-${game.countryId}-ansicht.png`); }, 'image/png');
+        worldCanvas.toBlob(blob => { if (blob) downloadBlob(blob, `worldeco-${game.countryId}-ansicht.png`); }, 'image/png');
         toast('Aktuelle Weltansicht als Bild gespeichert');
       });
       modal.querySelector('#import-game-btn').addEventListener('click', () => $('#import-input').click());
@@ -913,7 +913,7 @@ function openHelpModal(returnCallback = null) {
   openModal(`${closeButton()}<div class="modal-body">
     <div class="modal-header"><span class="eyebrow">ANLEITUNG & SYSTEMPRINZIP</span><h2>Denken in Rückkopplungen</h2>
     <p class="modal-lead">Ziel ist nicht, einen einzelnen Balken maximal groß zu machen. Sie suchen einen stabilen, lebenswerten Zustand, in dem sich die acht Bereiche über zwölf Haushaltsjahre gegenseitig tragen.</p></div>
-    <div class="subpanel" style="margin-top:13px"><h4>Spielbare Machtformen im Überblick</h4><p class="body-copy"><b>USA:</b> Sehr hohes Budget und Kreditlinie bis +36 AP – Schulden kosten jährlich Zinsen und verschärfen Polarisierung. <b>China:</b> Ein-Parteien-Planung mit Planerträgen (3 Einsatz = 4 Wirkung), Fünfjahresplänen und sofortigem Haupteffekt, dafür schwächerer Selbstreinigung. <b>Europa:</b> Sozialstaat und Umweltnormen schützen das Gleichgewicht, aber rund 55 % jedes Beschlusses wirken erst im Folgejahr – Schnellverfahren kosten extra AP. Alles kombinierbar mit drei Start-Landschaften und auch im klassischen Originalmodus spielbar.</p><p class="body-copy" style="margin-top:7px"><b>Konto:</b> worleco nutzt die Live-Auth von World Race. Benutzername und Passwort sind gemeinsam, Registrierungen gelten sofort in beiden Spielen. Passkeys sind technisch an die jeweilige Domain gebunden.</p></div>
+    <div class="subpanel" style="margin-top:13px"><h4>Spielbare Machtformen im Überblick</h4><p class="body-copy"><b>USA:</b> Sehr hohes Budget und Kreditlinie bis +36 AP – Schulden kosten jährlich Zinsen und verschärfen Polarisierung. <b>China:</b> Ein-Parteien-Planung mit Planerträgen (3 Einsatz = 4 Wirkung), Fünfjahresplänen und sofortigem Haupteffekt, dafür schwächerer Selbstreinigung. <b>Europa:</b> Sozialstaat und Umweltnormen schützen das Gleichgewicht, aber rund 55 % jedes Beschlusses wirken erst im Folgejahr – Schnellverfahren kosten extra AP. Alles kombinierbar mit drei Start-Landschaften und auch im klassischen Originalmodus spielbar.</p><p class="body-copy" style="margin-top:7px"><b>Konto:</b> worldeco nutzt die Live-Auth von World Race. Benutzername und Passwort sind gemeinsam, Registrierungen gelten sofort in beiden Spielen. Passkeys sind technisch an die jeweilige Domain gebunden.</p></div>
     <div class="help-grid">
       <div class="help-card"><h4>Detail-Modell und Cutaway</h4><p>Ein Klick auf ein Gebäude öffnet seinen Schnitt und zeigt eine kleine Infokarte. Beim Hineinzoomen senken sich Fassaden und lösen sich die Dächer auf. Die Schichten-Taste rechts schaltet <b>Auto / Offen / Dach</b> um; die Ziel-Taste darüber fliegt direkt zur großen Terminalhalle.</p></div>
       <div class="help-card"><h4>1. Vier direkte Hebel</h4><p>Nur <b>Sanierung, Produktion, Lebensqualität und Aufklärung</b> steuern Sie direkt mit Aktionspunkten. Jeder Schritt kostet einen Punkt. Produktion darf auch abgebaut werden – der Umbau kostet ebenfalls AP.</p></div>
@@ -1318,7 +1318,7 @@ function bindControls() {
       const parsed = JSON.parse(await file.text());
       if (!validSave(parsed)) throw new Error('invalid');
       resumeSavedGame(parsed);
-    } catch { toast('Diese Datei enthält keinen gültigen worleco-Spielstand.', 'warn'); }
+    } catch { toast('Diese Datei enthält keinen gültigen worldeco-Spielstand.', 'warn'); }
   });
 
   document.addEventListener('keydown', ev => {
@@ -1374,7 +1374,7 @@ leaderboardUi = installLeaderboardUi({
 authUi.start();
 
 const worlecoApi = {
-  name: 'worleco',
+  name: 'worldeco',
   version: appMeta.version,
   get game() { return game; },
   get started() { return started; },
@@ -1390,6 +1390,7 @@ const worlecoApi = {
   openAdvisorModal
 };
 window.__WORLECO__ = worlecoApi;
+window.worldeco = worlecoApi;
 window.__ECOPOLIS__ = worlecoApi;
 
 function shortDeltaMap(mapObj) {

@@ -176,7 +176,7 @@ export default {
 
     const path = url.pathname.replace(/\/+$/, '');
     if (request.method === 'GET' && path === '/api/health') {
-      return jsonResponse(request, { ok: true, service: 'worleco-leaderboard', boards: LEADERBOARD_BOARDS });
+      return jsonResponse(request, { ok: true, service: 'worldeco-leaderboard', boards: LEADERBOARD_BOARDS });
     }
 
     if (request.method === 'GET' && path === '/api/leaderboard') {

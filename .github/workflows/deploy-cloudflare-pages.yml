@@ -1,4 +1,4 @@
-name: Deploy worleco to Cloudflare Pages
+name: Deploy worldeco to Cloudflare Pages
 
 on:
   push:

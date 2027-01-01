@@ -98,7 +98,7 @@ export function installAuthUi({ openModal, closeModal, toast, onAfterAuth, onSta
     const offlineNote = state.offline ? `<div class="auth-offline-note">Sitzung aus dem lokalen Speicher geladen – der Auth-Server war zuletzt nicht erreichbar.</div>` : '';
 
     openModal(`<div class="auth-banner">
-      <div class="auth-brand-line"><span class="auth-brand-mark">worleco</span><span class="auth-shared-pill">SHARED AUTH · WORLD RACE</span></div>
+      <div class="auth-brand-line"><span class="auth-brand-mark">worldeco</span><span class="auth-shared-pill">SHARED AUTH · WORLD RACE</span></div>
       <h2>Anmelden oder registrieren</h2>
       <p>Ein Benutzer für beide Spiele: Dein <b>World-Race-Konto</b> funktioniert hier mit denselben Zugangsdaten. Neue Registrierungen sind sofort auch auf World Race gültig.</p>
     </div>
@@ -207,7 +207,7 @@ export function installAuthUi({ openModal, closeModal, toast, onAfterAuth, onSta
         modal.querySelector('#account-save-name').addEventListener('click', async () => {
           try {
             await auth.updateDisplayName(modal.querySelector('#account-display-input').value);
-            toast('Anzeigename in worleco und World Race aktualisiert', 'good');
+            toast('Anzeigename in worldeco und World Race aktualisiert', 'good');
             openAccountModal();
           } catch (e) { toast(e.message, 'warn'); }
         });
