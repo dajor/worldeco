@@ -4,6 +4,17 @@ import {
 import { VARIABLES, qualityOf, toneForValue, clamp } from './simulation.js';
 import { icon, VAR_ICONS } from './icons.js';
 import { drawArchitecturalBuilding, drawGrandTerminal, drawArchitecturalGroundDetails, drawExhibitionAccents, AIRPORT_STANDS } from './archModel.js';
+import { getSunSettings, computeBuildingShadowPoly, snowFlakeAt } from './visualStyleMath.js';
+
+function worldPointInPoly(px, py, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+    const intersect = ((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / ((yj - yi) || 1e-9) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
 
 const TONE_COLORS = {
   good: '#2e9468', ok: '#6fa45b', mid: '#d0a03b', warn: '#d9783b', bad: '#c94b3c'
@@ -138,6 +149,18 @@ export class EcoWorld {
     this.perfFrameCount = 0;
     this.lastQualityChange = 0;
     this.fastWindows = 0;
+    this.visualStyle = 'atmosphere';
+    this.noisePattern = this.buildNoisePattern();
+    this.shadowSprite = this.buildShadowSprite();
+    this._shadowCache = { key: '', items: [] };
+    this.waterAnchors = [];
+    this.trackPool = Array.from({ length: 540 }, () => ({ x1: 0, y1: 0, x2: 0, y2: 0, age: 99, maxAge: 26 }));
+    this.trackCursor = 0;
+    this.trackStampClock = 0;
+    this.sprayPool = Array.from({ length: 150 }, () => ({ active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, life: 0.8, size: 4 }));
+    this.sprayCursor = 0;
+    this.sprayClock = 0;
+    this.lastVehPos = new Map();
 
     for (let i = 0; i < 240; i++) {
       this.smoke.push({ active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, life: 1, size: 10, shade: 0 });
@@ -174,6 +197,16 @@ export class EcoWorld {
 
     this.dynamicItems = Array.from({ length: 800 }, () => ({ kind: '', obj: null, depth: 0, px: 0, py: 0 }));
     this.dynamicCount = 0;
+    this.waterAnchors = [];
+    this._shadowCache.key = '';
+    this.lastVehPos?.clear?.();
+    for (let gx = 60; gx <= 1840; gx += 105) {
+      for (let gy = 120; gy <= 1360; gy += 95) {
+        const jx = gx + ((gx * 17 + gy * 7) % 31) - 15;
+        const jy = gy + ((gx * 11 + gy * 13) % 27) - 13;
+        if (!worldPointInPoly(jx, jy, ISLAND_POLY)) this.waterAnchors.push({ x: jx, y: jy });
+      }
+    }
   }
 
   buildPins() {
@@ -472,6 +505,7 @@ export class EcoWorld {
 
   setPaused(paused) { this.paused = paused; }
   setLightMode(mode) { this.lightMode = mode; }
+  setVisualStyle(style) { this.visualStyle = style; if (style !== 'winter') { for (const t of this.trackPool) t.age = 99; for (const p of this.sprayPool) p.active = false; } }
   setOverlay(overlay) { this.overlay = overlay; }
   setLabelsVisible(value) { this.labelsVisible = value; }
 
@@ -593,6 +627,8 @@ export class EcoWorld {
     this.cam.zoom += (this.targetCam.zoom - this.cam.zoom) * smooth;
 
     this.updateSmoke(motionDt);
+    if (this.visualStyle === 'winter' && motionDt > 0) this.updateWinterEffects(motionDt);
+    else this.lastVehPos.clear();
     this.draw(ts / 1000);
     if (this.minimap && this.frameCount % 5 === 0) this.drawMinimap();
     this.frameCount++;
@@ -795,6 +831,7 @@ export class EcoWorld {
     this.drawRunway(ctx);
     this.drawCampusGrounds(ctx);
     drawArchitecturalGroundDetails(ctx, this);
+    this.drawGroundStyleEffects(ctx);
 
     for (const zone of ZONE_SHAPES) {
       const active = zone.varIndex === this.hoveredVar || zone.varIndex === this.selectedVar;
@@ -1176,7 +1213,17 @@ export class EcoWorld {
 
   drawBuilding(ctx, b) {
     drawArchitecturalBuilding(ctx, this, b);
-    this.drawRooftopGarden(ctx, b);
+    if (this.visualStyle === 'winter') this.drawRoofSnow(ctx, b);
+    else this.drawRooftopGarden(ctx, b);
+  }
+
+  drawRoofSnow(ctx, b) {
+    if (b.w < 12 || b.d < 12 || this.getCutawayOpen(b) > 0.35) return;
+    const inset = 2.5;
+    const poly = [[b.x + inset, b.y + inset], [b.x + b.w - inset, b.y + inset], [b.x + b.w - inset, b.y + b.d - inset], [b.x + inset, b.y + b.d - inset]];
+    ctx.save();
+    this.flatPoly(ctx, poly, b.h + 2.4, '#ffffff', '#cbdaf0', 2.5, 'rgba(180,200,225,.5)');
+    ctx.restore();
   }
 
   drawRooftopGarden(ctx, b) {
@@ -1243,8 +1290,8 @@ export class EcoWorld {
     const v = this.values();
     this.applyScreen(ctx);
     const ctx2 = ctx;
-    if (v[2] >= 14 && this.lightMode !== 'night') {
-      const haze = clamp((v[2] - 12) / 28, 0, 0.25);
+    if (v[2] >= 18 && this.lightMode !== 'night' && this.visualStyle !== 'winter') {
+      const haze = clamp((v[2] - 16) / 30, 0, 0.18);
       const o = this.origin();
       const grad = ctx2.createRadialGradient(o.x, o.y, this.height * 0.1, o.x, o.y, Math.max(this.width, this.height) * 0.62);
       grad.addColorStop(0, `rgba(146,136,112,${haze})`);
@@ -1256,6 +1303,368 @@ export class EcoWorld {
       ctx2.fillStyle = 'rgba(236,148,46,.11)';
       ctx2.fillRect(0, 0, this.width, this.height);
     }
+    if (this.lightMode === 'sunset' && (this.visualStyle === 'atmosphere' || this.visualStyle === 'winter')) {
+      const gradSun = ctx2.createRadialGradient(this.width * 0.12, this.height * 0.22, 10, this.width * 0.12, this.height * 0.22, this.width * 0.85);
+      gradSun.addColorStop(0, 'rgba(255,178,92,0.16)');
+      gradSun.addColorStop(0.55, 'rgba(255,168,96,0.05)');
+      gradSun.addColorStop(1, 'rgba(255,168,96,0)');
+      ctx2.globalCompositeOperation = 'screen';
+      ctx2.fillStyle = gradSun;
+      ctx2.fillRect(0, 0, this.width, this.height);
+      ctx2.globalCompositeOperation = 'source-over';
+    }
+  }
+
+  buildNoisePattern() {
+    if (typeof document === 'undefined') return null;
+    const c = document.createElement('canvas');
+    c.width = 160; c.height = 160;
+    const ctx = c.getContext('2d');
+    const img = ctx.createImageData(160, 160);
+    let seed = 987654321 >>> 0;
+    for (let i = 0; i < 160 * 160; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const v = seed >>> 24;
+      const idx = i * 4;
+      if (v < 128) {
+        img.data[idx] = 46; img.data[idx + 1] = 64; img.data[idx + 2] = 58;
+        img.data[idx + 3] = Math.round((128 - v) * 0.26);
+      } else {
+        img.data[idx] = 255; img.data[idx + 1] = 255; img.data[idx + 2] = 255;
+        img.data[idx + 3] = Math.round((v - 128) * 0.22);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return this.ctx.createPattern(c, 'repeat');
+  }
+
+  buildShadowSprite() {
+    if (typeof document === 'undefined') return null;
+    const c = document.createElement('canvas');
+    c.width = 64; c.height = 64;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+    g.addColorStop(0, 'rgba(14,28,34,0.85)');
+    g.addColorStop(0.55, 'rgba(14,28,34,0.4)');
+    g.addColorStop(1, 'rgba(14,28,34,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    return c;
+  }
+
+  drawWinterSnowBase(ctx) {
+    ctx.save();
+    this.traceSmoothIsland(ctx, ISLAND_POLY, 0);
+    ctx.clip();
+    ctx.fillStyle = this.lightMode === 'night' ? '#5b7194' : '#f2f7fe';
+    ctx.fillRect(-900, -900, 3800, 3800);
+    if (this.noisePattern) {
+      ctx.globalAlpha = 0.35;
+      ctx.fillStyle = this.noisePattern;
+      ctx.fillRect(-900, -900, 3800, 3800);
+    }
+    ctx.restore();
+  }
+
+  getCachedShadowHulls() {
+    const key = `${this.countryId}:${this.lightMode}`;
+    if (this._shadowCache.key !== key) {
+      const sun = getSunSettings(this.lightMode);
+      const hulls = [];
+      for (const b of this.data.buildings) {
+        if (b.w < 16 || b.d < 16) continue;
+        hulls.push(computeBuildingShadowPoly(b, 5.2, sun).hull);
+      }
+      this._shadowCache = { key, items: hulls, sun };
+    }
+    return this._shadowCache;
+  }
+
+  drawGroundStyleEffects(ctx) {
+    const winter = this.visualStyle === 'winter';
+    const sun = getSunSettings(this.lightMode);
+
+    if (winter) {
+      this.drawWinterSnowBase(ctx);
+      this.drawRoads(ctx);
+    }
+
+    // Procedural ground grain clipped to island land
+    if (this.noisePattern) {
+      ctx.save();
+      this.traceSmoothIsland(ctx, ISLAND_POLY, 0);
+      ctx.clip();
+      ctx.globalAlpha = winter ? 0.4 : 0.75;
+      ctx.fillStyle = this.noisePattern;
+      ctx.fillRect(-900, -900, 3800, 3800);
+      ctx.restore();
+    }
+
+    // Frost dust on fields in winter (roads stay clear on top of base snow)
+    if (winter && this.data.fields) {
+      ctx.save();
+      ctx.globalAlpha = this.lightMode === 'night' ? 0.22 : 0.48;
+      for (const f of this.data.fields) {
+        this.flatPoly(ctx, [[f.x + 1, f.y + 1], [f.x + f.w - 1, f.y + 1], [f.x + f.w - 1, f.y + f.d - 1], [f.x + 1, f.y + f.d - 1]], 4.4, '#eef5ff');
+      }
+      ctx.restore();
+    }
+
+    // Building directional shadow hulls + soft contact AO sprites
+    const cache = this.getCachedShadowHulls();
+    ctx.save();
+    ctx.fillStyle = winter ? (this.lightMode === 'night' ? 'rgba(28,46,86,0.22)' : 'rgba(96,128,186,0.16)') : `rgba(18,34,40,${sun.shadowAlpha * (this.lightMode === 'night' ? 0.7 : 0.85)})`;
+    ctx.beginPath();
+    for (const hull of cache.items) {
+      const pts = hull.map(p => this.p(p.x, p.y, p.z));
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      ctx.closePath();
+    }
+    ctx.fill();
+    if (this.shadowSprite) {
+      ctx.globalAlpha = winter ? 0.32 : 0.26;
+      for (const b of this.data.buildings) {
+        const center = this.p(b.x + b.w * 0.5, b.y + b.d * 0.5, 5.4);
+        const rw = Math.max(16, (b.w + b.d) * 0.72);
+        ctx.drawImage(this.shadowSprite, center.x - rw * 0.5, center.y - rw * 0.24, rw, rw * 0.48);
+      }
+    }
+    ctx.restore();
+
+    // Tree soft shadows + trunk AO projected onto ground and across roads
+    if (this.shadowSprite) {
+      const len = sun.shadowLength * 34;
+      ctx.save();
+      for (const t of this.data.trees) {
+        const base = this.p(t.x + Math.cos(sun.azimuth) * len * 0.5, t.y + Math.sin(sun.azimuth) * len * 0.5, 5.2);
+        const sw = t.r * (1.6 + sun.shadowLength * 0.5), sh = t.r * 0.85;
+        ctx.globalAlpha = winter ? 0.2 : 0.17;
+        ctx.drawImage(this.shadowSprite, base.x - sw * 0.5, base.y - sh * 0.5, sw, sh);
+      }
+      ctx.restore();
+    }
+
+    // Wet asphalt / icy sheen (Atmosphaere & Winter)
+    if (this.visualStyle === 'atmosphere' || winter) {
+      ctx.save();
+      ctx.strokeStyle = winter ? 'rgba(205,236,255,0.34)' : this.lightMode === 'night' ? 'rgba(140,185,220,0.13)' : this.lightMode === 'sunset' ? 'rgba(255,214,160,0.24)' : 'rgba(255,255,255,0.20)';
+      ctx.lineWidth = winter ? 2.4 : 2.1;
+      ctx.lineCap = 'round';
+      for (const road of this.data.preppedRoads) {
+        if (road.closed) {
+          const pts = [...road.points, road.points[0]].map(([x, y]) => this.p(x, y, 6.8));
+          ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+          ctx.stroke();
+        } else {
+          this.traceRoadLine(ctx, road);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    if (winter) this.drawTireTracks(ctx);
+  }
+
+  updateWinterEffects(dt) {
+    const v = this.values();
+    const congestion = clamp((v[6] - 25) * 0.022 + (v[1] - 12) * 0.018, 0, 0.65);
+    const maxCars = Math.min(this.data.vehicles.length, Math.round(clamp(Math.round(18 + v[6] * 1.25 + v[1] * 1.05 - v[0] * 0.4), 18, this.data.vehicles.length) * (0.75 + 0.25 * this.crowdFactor)));
+    this.trackStampClock += dt;
+    const doStamp = this.trackStampClock >= 0.11;
+    if (doStamp) this.trackStampClock %= 0.11;
+
+    for (let i = 0; i < maxCars; i++) {
+      const veh = this.data.vehicles[i];
+      const road = this.data.preppedRoads[veh.road];
+      const pos = this.bounceSample(road.prep, veh.dist + this.time * veh.speed * (1 - congestion * 0.7) * veh.direction, veh.lane);
+      const prev = this.lastVehPos.get(i);
+      this.lastVehPos.set(i, { x: pos.x, y: pos.y });
+      if (!doStamp || !prev) continue;
+      const dx = pos.x - prev.x, dy = pos.y - prev.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 0.4 || dist > 26) continue;
+      const nx = -dy / dist, ny = dx / dist, laneOff = 2.2;
+      for (const side of [-1, 1]) {
+        const t = this.trackPool[this.trackCursor];
+        this.trackCursor = (this.trackCursor + 1) % this.trackPool.length;
+        const off = side * laneOff;
+        t.x1 = prev.x + nx * off; t.y1 = prev.y + ny * off;
+        t.x2 = pos.x + nx * off; t.y2 = pos.y + ny * off;
+        t.age = 0; t.maxAge = 26;
+      }
+      if (this.qualityLevel > 0) {
+        this.sprayClock += 1;
+        if (this.sprayClock % (this.qualityLevel === 2 ? 2 : 4) === 0) {
+          const p = this.sprayPool[this.sprayCursor];
+          this.sprayCursor = (this.sprayCursor + 1) % this.sprayPool.length;
+          p.active = true;
+          p.x = pos.x - (dx / dist) * 5 + (Math.random() - 0.5) * 4;
+          p.y = pos.y - (dy / dist) * 5 + (Math.random() - 0.5) * 4;
+          p.z = 7; p.vx = -(dx / dist) * 12 + (Math.random() - 0.5) * 9; p.vy = -(dy / dist) * 12 + (Math.random() - 0.5) * 9;
+          p.vz = 7 + Math.random() * 7; p.age = 0; p.life = 0.65 + Math.random() * 0.35; p.size = 2.5 + Math.random() * 2;
+        }
+      }
+    }
+
+    for (const t of this.trackPool) if (t.age < 99) t.age += dt;
+    for (const p of this.sprayPool) {
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.life) { p.active = false; continue; }
+      p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+      p.vz -= 18 * dt;
+      if (p.z < 4) p.z = 4;
+    }
+  }
+
+  drawTireTracks(ctx) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    const buckets = [[], [], []];
+    for (const t of this.trackPool) {
+      if (t.age >= t.maxAge || t.age > 26) continue;
+      const b = t.age < 8 ? 0 : t.age < 16 ? 1 : 2;
+      buckets[b].push(t);
+    }
+    const alphas = [0.30, 0.19, 0.09];
+    for (let b = 0; b < 3; b++) {
+      if (!buckets[b].length) continue;
+      ctx.strokeStyle = this.lightMode === 'night' ? `rgba(170,190,220,${alphas[b] * 0.8})` : `rgba(64,80,102,${alphas[b]})`;
+      ctx.lineWidth = 0.95;
+      ctx.beginPath();
+      for (const t of buckets[b]) {
+        const a = this.p(t.x1, t.y1, 7.1), c = this.p(t.x2, t.y2, 7.1);
+        ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  drawSnowSpray(ctx) {
+    if (this.visualStyle !== 'winter' || this.qualityLevel === 0) return;
+    this.applyCamera(ctx);
+    ctx.save();
+    for (const p of this.sprayPool) {
+      if (!p.active) continue;
+      const k = p.age / p.life;
+      const pos = this.p(p.x, p.y, p.z);
+      ctx.fillStyle = `rgba(255,253,248,${(1 - k) * 0.78})`;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, p.size * (1.1 + k * 1.8), 0, 6.28);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  drawWaterReflections(ctx) {
+    if ((this.visualStyle !== 'atmosphere' && this.visualStyle !== 'winter') || this.qualityLevel === 0 || !this.waterAnchors.length) return;
+    this.applyScreen(ctx);
+    ctx.save();
+    ctx.lineCap = 'round';
+    const isNight = this.lightMode === 'night';
+    const isSunset = this.lightMode === 'sunset';
+    const baseColor = isNight ? [255, 208, 120] : isSunset ? [255, 192, 96] : [255, 255, 255];
+    const baseAlpha = isNight ? 0.42 : isSunset ? 0.5 : 0.36;
+    ctx.lineWidth = isNight ? 2.2 : 2.6;
+    const zScale = clamp(this.cam.zoom * 2.6, 0.8, 2.6);
+    let drawn = 0;
+    for (let i = 0; i < this.waterAnchors.length; i++) {
+      const a = this.waterAnchors[i];
+      const p = this.worldToScreen(a.x, a.y, 1.5);
+      if (p.x < 30 || p.x > this.width - 30 || p.y < 40 || p.y > this.height - 60) continue;
+      // Vertical reflection column of broken shimmering dashes
+      for (let seg = 0; seg < 5; seg++) {
+        const sy = p.y + seg * 7.5 * zScale;
+        const w = (22 + (i % 4) * 7) * zScale * (1 - seg * 0.12) * (0.8 + 0.2 * Math.sin(this.time * 2.6 + i + seg));
+        const shift = Math.sin(this.time * 2.2 + i * 0.8 + seg * 0.6) * 7 * zScale;
+        ctx.strokeStyle = `rgba(${baseColor[0]},${baseColor[1]},${baseColor[2]},${(baseAlpha * (1 - seg * 0.15)).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(p.x - w * 0.5 + shift, sy);
+        ctx.lineTo(p.x + w * 0.5 + shift, sy);
+        ctx.stroke();
+      }
+      if (++drawn > 55) break;
+    }
+    ctx.restore();
+  }
+
+  drawGodRays(ctx) {
+    if (this.visualStyle !== 'atmosphere' || this.qualityLevel < 2 || this.lightMode === 'night') return;
+    this.applyScreen(ctx);
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const isSunset = this.lightMode === 'sunset';
+    const sx = isSunset ? -40 : -80, sy = isSunset ? this.height * 0.14 : -60;
+    const grad = ctx.createLinearGradient(sx, sy, sx + this.width * 0.75, sy + this.height * 0.9);
+    const alpha = isSunset ? 0.26 : 0.09;
+    grad.addColorStop(0, `rgba(255,220,150,${alpha})`);
+    grad.addColorStop(1, 'rgba(255,220,150,0)');
+    ctx.fillStyle = grad;
+    for (let i = 0; i < 4; i++) {
+      const a0 = 0.45 + i * 0.2, spread = 0.055 + (i % 2) * 0.03;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx + Math.cos(a0 - spread) * this.width * 1.5, sy + Math.sin(a0 - spread) * this.height * 1.6);
+      ctx.lineTo(sx + Math.cos(a0 + spread) * this.width * 1.5, sy + Math.sin(a0 + spread) * this.height * 1.6);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // Dust motes in light shafts
+    ctx.fillStyle = `rgba(255,240,195,${isSunset ? 0.6 : 0.38})`;
+    for (let i = 0; i < 22; i++) {
+      const mx = ((i * 131 + this.time * 11) % (this.width * 0.7));
+      const my = ((i * 79 + this.time * 7) % (this.height * 0.75)) + 30;
+      ctx.beginPath();
+      ctx.arc(mx, my, 1.8 + (i % 3) * 0.7, 0, 6.28);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  drawSnowfallOverlay(ctx) {
+    if (this.visualStyle !== 'winter') return;
+    const count = this.qualityLevel === 2 ? 85 : this.qualityLevel === 1 ? 42 : 0;
+    if (!count) return;
+    this.applyScreen(ctx);
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,0.78)';
+    ctx.beginPath();
+    for (let i = 0; i < count; i++) {
+      const f = snowFlakeAt(i, this.time, this.width, this.height);
+      ctx.moveTo(f.x + f.r, f.y);
+      ctx.arc(f.x, f.y, f.r, 0, 6.28);
+    }
+    ctx.fill();
+    ctx.restore();
+  }
+
+  drawFilmGrade(ctx) {
+    if (this.visualStyle === 'modell') return;
+    this.applyScreen(ctx);
+    const w = this.width, h = this.height;
+    const key = `${Math.round(w)}x${Math.round(h)}:${this.lightMode}:${this.visualStyle}`;
+    if (!this._gradeCache || this._gradeCache.key !== key) {
+      const warm = ctx.createLinearGradient(0, 0, w * 0.4, h);
+      if (this.lightMode === 'sunset') { warm.addColorStop(0, 'rgba(255,178,102,0.16)'); warm.addColorStop(1, 'rgba(24,66,72,0.16)'); }
+      else if (this.lightMode === 'night') { warm.addColorStop(0, 'rgba(70,110,170,0.06)'); warm.addColorStop(1, 'rgba(10,24,44,0.12)'); }
+      else { warm.addColorStop(0, 'rgba(255,240,205,0.10)'); warm.addColorStop(1, 'rgba(26,76,80,0.13)'); }
+      const vig = ctx.createRadialGradient(w * 0.5, h * 0.48, Math.min(w, h) * 0.36, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
+      vig.addColorStop(0, 'rgba(10,24,28,0)');
+      vig.addColorStop(1, this.visualStyle === 'winter' ? 'rgba(20,38,58,0.12)' : 'rgba(10,24,28,0.15)');
+      this._gradeCache = { key, warm, vig };
+    }
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.fillStyle = this._gradeCache.warm;
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = this._gradeCache.vig;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
   }
 
   getCutawayOpen(b) {
@@ -1334,9 +1743,10 @@ export class EcoWorld {
       this.line(ctx, [this.p(t.x, t.y, t.h * 0.5), { x: top.x + 9, y: top.y + 3 }], '#5e5143', 1.6);
       return;
     }
-    const dark = mixHex(t.kind === 'pine' ? '#4b6b58' : '#587763', '#888d7b', stress);
-    const mid = mixHex(t.kind === 'pine' ? '#65856f' : '#76937d', '#a4a48f', stress);
-    const hi = mixHex(t.kind === 'pine' ? '#86a38b' : '#94ae97', '#bdb9a5', stress);
+    const isWinter = this.visualStyle === 'winter';
+    const dark = isWinter ? '#6e8a82' : mixHex(t.kind === 'pine' ? '#4b6b58' : '#587763', '#888d7b', stress);
+    const mid = isWinter ? '#9db5ac' : mixHex(t.kind === 'pine' ? '#65856f' : '#76937d', '#a4a48f', stress);
+    const hi = isWinter ? '#ddebe8' : mixHex(t.kind === 'pine' ? '#86a38b' : '#94ae97', '#bdb9a5', stress);
     if (t.kind === 'pine') {
       for (let layer = 0; layer < 3; layer++) {
         const z0 = t.h * (0.2 + layer * 0.22), r = t.r * (1 - layer * 0.22);
@@ -1810,13 +2220,19 @@ export class EcoWorld {
     this.drawOutdoorLife(ctx, this.values());
     drawExhibitionAccents(ctx, this);
     this.drawNightAtmosphere(ctx);
+    this.drawWaterReflections(ctx);
     this.drawWeatherEffects(ctx);
     this.drawBoats(ctx);
     this.drawSmoke(ctx);
+    this.drawSnowSpray(ctx);
     this.drawAircraft(ctx);
     this.drawConstructionAndImpacts(ctx);
     this.drawLandmarkLabels(ctx);
     ctx.restore();
+    this.applyScreen(ctx);
+    this.drawGodRays(ctx);
+    this.drawSnowfallOverlay(ctx);
+    this.drawFilmGrade(ctx);
     this.applyScreen(ctx);
     this.updatePins();
   }

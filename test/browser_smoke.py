@@ -218,6 +218,20 @@ def run_desktop_system(browser, system_id, save_screenshots=False):
         page.keyboard.press("Escape")
         page.wait_for_timeout(100)
 
+        # Visual styles package (Modell / Atmosphaere / Winter) cycling and rendering
+        seen_styles = []
+        for _ in range(3):
+            page.locator("#style-btn").click()
+            page.wait_for_timeout(120)
+            seen_styles.append(page.evaluate("window.worldeco.world.visualStyle"))
+        assert set(seen_styles) == {"modell", "atmosphere", "winter"}, f"Style cycle failed: {seen_styles}"
+        page.evaluate("window.worldeco.setVisualStyle('winter')")
+        page.wait_for_timeout(1600)
+        active_tracks = page.evaluate("window.worldeco.world.trackPool.filter(t => t.age < t.maxAge).length")
+        assert active_tracks > 0, f"No tire tracks stamped in winter mode: {active_tracks}"
+        page.evaluate("window.worldeco.setVisualStyle('atmosphere')")
+        assert page.locator("#style-mode-label").inner_text() == "Atmos"
+
         # Szenario-Anzeige für USA prüfen, danach wieder beenden
         page.locator("#open-countries-btn").click()
         page.wait_for_selector("#toggle-scenarios-btn")

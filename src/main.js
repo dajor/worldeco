@@ -23,6 +23,7 @@ import {
 import { todayDailyChallenge, randomDuelSeed, decodeDuelPayload, buildDuelSummary, computeDuelComparison, duelInviteUrl } from './dailyDuel.js';
 import { computeLeaderboardScore } from './leaderboardScore.js';
 import { AmbientSoundscape } from './soundscape.js';
+import { nextVisualStyle, VISUAL_STYLE_LABELS, VISUAL_STYLES } from './visualStyleMath.js';
 import { EcoWorld } from './world.js';
 import { ZONE_SHAPES } from './worldData.js';
 import { NetworkView, curveChartSvg } from './network.js';
@@ -2040,6 +2041,18 @@ function bindControls() {
     world.focusHall(1.85);
     showBuildingCard(world.hallBuilding);
   });
+  let savedStyle = 'atmosphere';
+  try { savedStyle = localStorage.getItem('worleco.visualStyle.v1') || 'atmosphere'; } catch { /* ignore */ }
+  if (VISUAL_STYLES.includes(savedStyle)) world.setVisualStyle(savedStyle);
+  updateStyleButton();
+  $('#style-btn').addEventListener('click', () => {
+    const next = nextVisualStyle(world.visualStyle);
+    world.setVisualStyle(next);
+    try { localStorage.setItem('worleco.visualStyle.v1', next); } catch { /* ignore */ }
+    updateStyleButton();
+    sound.click();
+    toast(`${VISUAL_STYLE_LABELS[next].name}: ${VISUAL_STYLE_LABELS[next].desc}`, 'good');
+  });
   $('#cutaway-btn').addEventListener('click', () => {
     const order = ['auto', 'open', 'closed'];
     const next = order[(order.indexOf(world.cutawayMode) + 1) % order.length];
@@ -2148,6 +2161,7 @@ const worlecoApi = {
   setNetworkOpen,
   openAdvisorModal,
   openFactionsModal,
+  setVisualStyle: (style) => { if (VISUAL_STYLES.includes(style)) { world.setVisualStyle(style); updateStyleButton(); } },
   openAreaModal,
   startDaily: (systemId = 'usa') => startDailyChallenge(systemId),
   startDuelRun: (opponent = null) => startOwnDuelRun(opponent),
@@ -2403,6 +2417,11 @@ function renderBuildingCard(b) {
     applyDraftStep(idx, Number(btn.dataset.bcStep));
     renderBuildingCard(b);
   }));
+}
+
+function updateStyleButton() {
+  const label = $('#style-mode-label');
+  if (label) label.textContent = (VISUAL_STYLE_LABELS[world.visualStyle] || VISUAL_STYLE_LABELS.atmosphere).short;
 }
 
 function updateCutawayButton() {

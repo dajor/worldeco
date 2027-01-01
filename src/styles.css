@@ -1211,3 +1211,5 @@ body.cinema-mode .map-toolbar { transition: right .35s ease, top .35s ease; righ
 }
 .system-choice-art, .system-choice-art svg { height: 116px; min-height: 116px; }
 .challenge-pill { white-space: nowrap; }
+#style-mode-label { font-size: 6.5px; max-width: 34px; }
+@media (max-height: 560px) and (max-width: 1000px) { #style-mode-label { display: none; } }
